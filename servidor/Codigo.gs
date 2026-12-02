@@ -2555,9 +2555,23 @@ function procesarRecurrentes() {
 // ---------------------------------------------------------------------
 function activarAutomatico() {
   desactivarAutomatico();
-  ScriptApp.newTrigger('procesarCorreos').timeBased().everyMinutes(15).create();
+  var n = minutosCorreos_();
+  ScriptApp.newTrigger('procesarCorreos').timeBased().everyMinutes(n).create();
   ScriptApp.newTrigger('procesarDiario').timeBased().everyDays(1).atHour(6).create();
-  console.log('✅ Correos cada 15 minutos; recurrentes y recordatorios todos los días a las 6 a.m.');
+  console.log('✅ Correos cada ' + n + ' minutos; recurrentes y recordatorios todos los días a las 6 a.m.');
+}
+
+// v2.20.0 (#76): cada cuántos minutos se revisan los correos, elegido en Ajustes. No hay 1 minuto: Google da unos
+// 90 min de activadores al día en cuentas gratis y revisando cada minuto se pasaría.
+var MINUTOS_CORREOS = [5, 10, 15, 30];
+function minutosCorreos_() { var n = Number(props_().getProperty('MIN_CORREOS')) || 15; return MINUTOS_CORREOS.indexOf(n) >= 0 ? n : 15; }
+function fijarMinutosCorreos_(n) {
+  n = Number(n);
+  if (MINUTOS_CORREOS.indexOf(n) < 0) throw new Error('Elegí 5, 10, 15 o 30 minutos.');
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'procesarCorreos') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('procesarCorreos').timeBased().everyMinutes(n).create();
+  props_().setProperty('MIN_CORREOS', String(n));
+  return { minutos: n };
 }
 
 function desactivarAutomatico() {
@@ -2651,7 +2665,7 @@ function buscarIVAEstimado_(mov, fila, unidas) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.19.2';
+var VERSION_APP = '2.20.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -2702,6 +2716,7 @@ var API = {
   quitarPIN: function (actual) { return quitarPIN_(actual); },
   quitarHuella: function (id) { return quitarHuella_(id); },
   guardarRecordatorios: function (activo) { return guardarRecordatorios_(activo); },
+  fijarMinutosCorreos: function (n) { return fijarMinutosCorreos_(n); },   // v2.20.0 (#76)
   probarRecordatorio: function () { return enviarRecordatorios_(true); },
   // v2.5
   guardarPreferencias: function (p) { return guardarPreferencias_(p); },
@@ -2899,6 +2914,7 @@ function obtenerAjustes_() {
     recordatorios: p.getProperty('RECORDATORIOS') === 'si',
     correo: Session.getEffectiveUser().getEmail(),
     ultimaRevision: p.getProperty('ULTIMA_REVISION'),
+    minutosCorreos: minutosCorreos_(),   // v2.20.0 (#76)
     urlHoja: libro.getUrl(),
     nombreHoja: libro.getName(),
     bancos: bancosActivos_().map(function (b) { return b.nombre; }),

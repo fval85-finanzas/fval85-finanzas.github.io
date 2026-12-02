@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.19.2';
+  var VERSION_WEB = '2.20.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -158,6 +158,29 @@ var App = (function () {
     guardarSobresMov: function (args) { D.sobresMov = (D.sobresMov || []).concat(args[0].map(function (x) { return Object.assign({ fila: 0 }, x); })); },
     eliminarGrupoSobres: function (args) { D.sobresMov = (D.sobresMov || []).filter(function (x) { return x.grupo !== args[0]; }); },
     guardarReglaSobre: function () { /* solo afecta correos futuros */ },
+    // v2.20.0 (#77): borrar al instante. El servidor borra la fila y las de abajo suben un número: aquí se hace lo mismo
+    // (también en Movimientos de sobres y Abonos tasa cero) para que lo que se anote después apunte a la fila correcta.
+    eliminarMovimiento: function (args) {
+      var f = args[0], ctl = args[1] || {}, o = movF(f);
+      if (!(f > 0) || !o || (ctl.monto !== undefined && Math.abs((Number(o.monto) || 0) - (Number(ctl.monto) || 0)) > 0.004)) return;   // ya no está (o ya se borró en Google)
+      D.movimientos = D.movimientos.filter(function (x) { return x !== o; });
+      D.movimientos.forEach(function (x) { if (x.fila > f) x.fila--; });
+      var sm = D.sobresMov || [], fueraSm = sm.filter(function (x) { return x.movimiento === f && x.fila > 0; }).map(function (x) { return x.fila; });
+      D.sobresMov = sm.filter(function (x) { return x.movimiento !== f; });
+      D.sobresMov.forEach(function (x) {
+        if (x.movimiento > f) x.movimiento--;
+        if (x.fila > 0) x.fila -= fueraSm.filter(function (b) { return b < x.fila; }).length;
+      });
+      var fueraAb = [];
+      (D.tasaCero || []).forEach(function (t) { (t.abonos || []).forEach(function (a) { if (a.movimiento === f && C.tipoAbono(a) === 'pago' && a.fila > 0) fueraAb.push(a.fila); }); });
+      (D.tasaCero || []).forEach(function (t) {
+        t.abonos = (t.abonos || []).filter(function (a) { return !(a.movimiento === f && C.tipoAbono(a) === 'pago'); });
+        t.abonos.forEach(function (a) {
+          if (a.movimiento === f) a.movimiento = null; else if (a.movimiento > f) a.movimiento--;
+          if (a.fila > 0) a.fila -= fueraAb.filter(function (b) { return b < a.fila; }).length;
+        });
+      });
+    },
     guardarPreferencias: function (args) { if (D && D.ajustes) D.ajustes.prefs = Object.assign({}, D.ajustes.prefs || {}, args[0]); if (AJ && AJ !== D.ajustes) AJ.prefs = Object.assign({}, AJ.prefs || {}, args[0]); },
     guardarReparto: function (args) {
       D.sobres.forEach(function (s) {
@@ -3392,10 +3415,15 @@ var App = (function () {
   function borrarMov(fila) {
     var b = $('f-borrar');
     if (!b.dataset.ok) { b.dataset.ok = '1'; b.textContent = 'Tocá otra vez para confirmar'; return; }
-    if (cola.length) { enviarCola(); return toast('Primero se terminan de enviar ' + cola.length + ' cambio' + (cola.length === 1 ? '' : 's') + ' a Google. Probá en unos segundos.'); }
-    if (fila < 0) return toast('Se está guardando en Google; en unos segundos lo podés borrar.');
-    var orig = D.movimientos.filter(function (x) { return x.fila === fila; })[0];
-    srv('eliminarMovimiento', [fila, { monto: orig.monto }], function () { listo('Movimiento eliminado'); }, b);
+    if (fila < 0) { enviarCola(true); return toast('Se está guardando en Google; en unos segundos lo podés borrar.'); }
+    var orig = movF(fila); if (!orig) { cerrar(); return; }
+    borrarYa(orig, '🗑 Movimiento eliminado');
+  }
+  /** v2.20.0 (#77): borra en el teléfono al instante y deja el borrado en la cola para Google (antes esperaba a Google) */
+  function borrarYa(m, msg) {
+    encolar('eliminarMovimiento', [m.fila, { monto: m.monto }], 'Borrar: ' + (m.comercio || m.tipo) + ' · ' + txt(m.monto, m.moneda));
+    cerrar(); toast(msg);
+    if (D) { guardarCache(JSON.stringify(D)); pintar(); }
   }
 
   function formTasaCero(fila) {
@@ -4191,12 +4219,11 @@ var App = (function () {
       guardarPrefs({ ajenas: o }, 'Tarjeta ••' + u4 + ' no es mía');
     });
   }
-  /** Borra un movimiento sin el formulario (espera a que la cola termine); `despues` corre cuando Google lo borró */
+  /** Borra un movimiento sin el formulario (al instante, v2.20.0); `despues` corre enseguida y lo suyo va a la cola detrás del borrado */
   function borrarMovSilencioso(m, msg, despues) {
-    if (m.fila < 0 || cola.length) { if (cola.length) enviarCola(); return toast('Se está guardando en Google; probá en unos segundos.'); }
-    D.movimientos = D.movimientos.filter(function (x) { return x !== m; });
-    pintar();
-    srv('eliminarMovimiento', [m.fila, { monto: m.monto }], function () { if (despues) despues(); listo(msg); });
+    if (m.fila < 0) { enviarCola(true); return toast('Se está guardando en Google; probá en unos segundos.'); }
+    borrarYa(m, msg);   // v2.20.0 (#77): al instante, sin esperar a Google
+    if (despues) despues();   // lo que sigue va a la cola detrás del borrado (con los números de fila ya corridos)
   }
   var AJF = { filtro: '' };
   function formAjenas(filtro) {
@@ -4838,6 +4865,7 @@ var App = (function () {
     var ult = AJ.ultimaRevision ? new Date(Number(AJ.ultimaRevision) + 10 * 60000) : null;
     h += grupo('co', '📧', '#5B8DEF', 'Correos de los bancos', esc(AJ.bancos.join(', ') || 'Ninguno') + ' + SINPE',
       opcion('recargar', 'Revisar correos ahora', ult ? 'Última revisión: ' + fechaCorta(ult.toISOString()) + ' ' + hora(ult.toISOString()) : 'Todavía no se ha revisado', '', 'App.revisarCorreos(this)') +
+      opcion('recargar', 'Revisar correos cada', (AJ.minutosCorreos || 15) + ' minutos · además revisa cada vez que abrís la app', '<span class="flecha">›</span>', 'App.formMinutosCorreos()') +   // v2.20.0 (#76)
       opcion('sobre', 'Bancos que se leen', (bancosCfg() ? bancosCfg().length + ' banco' + (bancosCfg().length === 1 ? '' : 's') + ' · ' : '') + esc(AJ.bancos.join(', ') || 'Ninguno') + ' · agregar y pausar', '<span class="flecha">›</span>', 'App.formBancos()') +
       opcion('correo', 'Sacar de la bandeja lo que la app ya leyó', 'Quedan leídos en Gmail → Finanzas › Procesado. Los que no entiende siguen en la bandeja.', interruptor('aj-bandeja', PREFS().bandejaLimpia !== false, 'App.bandejaLimpia(this.checked)', 'Sacar de la bandeja lo leído')));
     h += grupo('sa', '💰', '#3DD68C', 'Salario', resumenSalario(), opcion('sobre', 'Tu salario', 'Monto, cuenta y fechas de pago (bisemanal, quincenal…)', '<span class="flecha">›</span>', 'App.formSalario()'));
@@ -5765,6 +5793,22 @@ var App = (function () {
     var l = o.map(function (n) { return n === 0 ? 'el mismo día' : n === 1 ? '1 día antes' : n + ' días antes'; });
     var t = l.length > 1 ? l.slice(0, -1).join(', ') + ' y ' + l[l.length - 1] : l[0];
     return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+  // v2.20.0 (#76): cada cuántos minutos revisa el servidor los correos de los bancos
+  function formMinutosCorreos() {
+    var act = (AJ && AJ.minutosCorreos) || 15;
+    abrir('<h2>⏱ Revisar correos cada…</h2><div class="suave">Cada cuánto el servidor de Google mira si llegaron compras nuevas. La app también revisa cada vez que la abrís.</div>' +
+      '<div class="btns" style="margin-top:12px">' + [5, 10, 15, 30].map(function (n) {
+        return '<button class="btn' + (n === act ? '' : ' sec') + '" onclick="App.minutosCorreos(' + n + ', this)">' + n + ' min</button>';
+      }).join('') + '</div>' +
+      '<div class="suave chico" style="margin-top:10px">No hay "cada minuto": Google le da al servidor unos 90 minutos de trabajo al día y revisando cada minuto se pasaría. Con 5 minutos sobra.</div>' +
+      '<div class="acciones"><button class="btn sec" onclick="App.cerrar()">Cerrar</button></div>');
+  }
+  function minutosCorreos(n, b) {
+    srv('fijarMinutosCorreos', [n], function () {
+      if (AJ) { AJ.minutosCorreos = n; guardar('mf-aj', JSON.stringify(AJ)); }
+      cerrar(); toast('✅ Ahora se revisan los correos cada ' + n + ' minutos'); if (pantalla === 'ajustes') pintar();
+    }, b);
   }
   function bandejaLimpia(on) { guardarPrefs({ bandejaLimpia: !!on }, on ? 'Bandeja limpia: encendida' : 'Bandeja limpia: apagada'); toast(on ? '📥 Lo que la app lea sale de la bandeja de entrada' : 'Los correos leídos se quedan en la bandeja', 2500); }
   function avisoDiasPago() { var a = avCfg(); a.diasPago = val('av-dp').split(',').map(Number); guardarPrefs({ avisos: a }, 'Aviso de pago: ' + textoDiasPago(a.diasPago)); pintar(); }
@@ -8301,7 +8345,7 @@ var App = (function () {
     recargar: function () { cargar(function () { toast('Datos actualizados'); }); },
     conectar: conectar, cambiarConexion: cambiarConexion,
     salarioLlego: salarioLlego, formSalarioOtro: formSalarioOtro, salarioManana: salarioManana, formSalario: formSalario, salPrev: salPrev, guardarSalario: guardarSalario, repCero: repCero,
-    rvAjena: rvAjena, formCategorias: formCategorias, catBuscar: catBuscar, categoriaNueva: categoriaNueva, formCategoria: formCategoria, categoriaRenombrar: categoriaRenombrar, categoriaQuitar: categoriaQuitar, formReglas: formReglas, reglaBuscar: reglaBuscar, formRegla: formRegla, guardarRegla: guardarRegla, borrarRegla: borrarRegla, formEditarTC: formEditarTC, etAviso: etAviso, guardarEditarTC: guardarEditarTC, quitarTC: quitarTC, familiaActiva: familiaActiva, ajenaIgnorar: ajenaIgnorar, formAjenaEditar: formAjenaEditar, guardarAjenaEditar: guardarAjenaEditar, presuModo: presuModo, verPresuCat: verPresuCat, guardarPresuCat: guardarPresuCat, formPresupuesto: formPresupuesto, presuSuma: presuSuma, presuPromedios: presuPromedios, guardarPresupuesto: guardarPresupuesto, cierrePresupuesto: cierrePresupuesto, presuSubir: presuSubir, repBorrar: repBorrar, repNo: repNo, formCuentasLista: formCuentasLista, ctaActiva: ctaActiva, rvInactiva: rvInactiva, formRetiroQuitar: formRetiroQuitar, retiroQuitar: retiroQuitar, retiroBorrar: retiroBorrar, formFamilia: formFamilia, formFamiliaTarjeta: formFamiliaTarjeta, guardarFamiliaTarjeta: guardarFamiliaTarjeta, familiaAgregar: familiaAgregar, familiaQuitar: familiaQuitar, tabLista: tabLista, vistaEncargos: vistaEncargos, marcarEnc: marcarEnc, formPagadoEnc: formPagadoEnc, peMedio: peMedio, guardarPagadoEnc: guardarPagadoEnc, formEncargo: formEncargo, feDe: feDe, feSec: feSec, feAuto: feAuto, guardarEncargo: guardarEncargo, fotoEncargo: fotoEncargo, formEncargante: formEncargante, guardarEncargante: guardarEncargante, quitarEncargante: quitarEncargante, cuentasEncargos: cuentasEncargos, mandarCuentaEnc: mandarCuentaEnc, estadoEnc: estadoEnc, pasarMeDeben: pasarMeDeben, baseSeccion: baseSeccion, vistaLista: vistaLista, formPagado: formPagado, guardarPagado: guardarPagado, fiSel: fiSel, fiAuto: fiAuto, bandejaLimpia: bandejaLimpia, vjSumaPres: vjSumaPres, vjRepartir: vjRepartir, vjFiltro: vjFiltro, vjSumarAntes: vjSumarAntes, vjNoSugerir: vjNoSugerir, vjDupBorrar: vjDupBorrar, vjDupNo: vjDupNo, formCompraManual: formCompraManual, cmCat: cmCat, guardarCompraManual: guardarCompraManual, formRetiroViaje: formRetiroViaje, vjUsarRetiro: vjUsarRetiro, guardarRetiroViaje: guardarRetiroViaje, resumenViaje: resumenViaje, compartirViaje: compartirViaje, pdfViaje: pdfViaje, vjSumar: vjSumar, vjSacar: vjSacar, calcMostrar: calcMostrar, cerrarCalc: cerrarCalc, alternarCalc: alternarCalc, calcTecla: calcTecla, calcUsar: calcUsar, calcCopiar: calcCopiar, calcHist: calcHist, calcUsarHist: calcUsarHist, formIgualar: formIgualar, igCalc: igCalc, igModo: igModo, guardarIgualar: guardarIgualar, formIgualarTodos: formIgualarTodos, igTodosModo: igTodosModo, igTodosCalc: igTodosCalc, guardarIgualarTodos: guardarIgualarTodos, plModo: plModo, plMonto: plMonto, plMoneda: plMoneda, plPaso: plPaso, plSobre: plSobre, plSobreMonto: plSobreMonto, plOrigen: plOrigen, plCopiar: plCopiar, plSacar: plSacar, plSinCorreo: plSinCorreo, rvSacadas: rvSacadas, rvSacadasNo: rvSacadasNo, formAjenas: formAjenas, ajenaAgregar: ajenaAgregar, ajenaNombre: ajenaNombre, ajenaQuitar: ajenaQuitar, avisoTipo: avisoTipo, avisoDiasPago: avisoDiasPago, avisoSilencio: avisoSilencio, avisoCorreo: avisoCorreo, avisoCorreoHora: avisoCorreoHora, avisosTelefono: avisosTelefono, probarAviso: probarAviso,
+    rvAjena: rvAjena, formCategorias: formCategorias, catBuscar: catBuscar, categoriaNueva: categoriaNueva, formCategoria: formCategoria, categoriaRenombrar: categoriaRenombrar, categoriaQuitar: categoriaQuitar, formReglas: formReglas, reglaBuscar: reglaBuscar, formRegla: formRegla, guardarRegla: guardarRegla, borrarRegla: borrarRegla, formEditarTC: formEditarTC, etAviso: etAviso, guardarEditarTC: guardarEditarTC, quitarTC: quitarTC, familiaActiva: familiaActiva, ajenaIgnorar: ajenaIgnorar, formAjenaEditar: formAjenaEditar, guardarAjenaEditar: guardarAjenaEditar, presuModo: presuModo, verPresuCat: verPresuCat, guardarPresuCat: guardarPresuCat, formPresupuesto: formPresupuesto, presuSuma: presuSuma, presuPromedios: presuPromedios, guardarPresupuesto: guardarPresupuesto, cierrePresupuesto: cierrePresupuesto, presuSubir: presuSubir, repBorrar: repBorrar, repNo: repNo, formCuentasLista: formCuentasLista, ctaActiva: ctaActiva, rvInactiva: rvInactiva, formRetiroQuitar: formRetiroQuitar, retiroQuitar: retiroQuitar, retiroBorrar: retiroBorrar, formFamilia: formFamilia, formFamiliaTarjeta: formFamiliaTarjeta, guardarFamiliaTarjeta: guardarFamiliaTarjeta, familiaAgregar: familiaAgregar, familiaQuitar: familiaQuitar, tabLista: tabLista, vistaEncargos: vistaEncargos, marcarEnc: marcarEnc, formPagadoEnc: formPagadoEnc, peMedio: peMedio, guardarPagadoEnc: guardarPagadoEnc, formEncargo: formEncargo, feDe: feDe, feSec: feSec, feAuto: feAuto, guardarEncargo: guardarEncargo, fotoEncargo: fotoEncargo, formEncargante: formEncargante, guardarEncargante: guardarEncargante, quitarEncargante: quitarEncargante, cuentasEncargos: cuentasEncargos, mandarCuentaEnc: mandarCuentaEnc, estadoEnc: estadoEnc, pasarMeDeben: pasarMeDeben, baseSeccion: baseSeccion, vistaLista: vistaLista, formPagado: formPagado, guardarPagado: guardarPagado, fiSel: fiSel, fiAuto: fiAuto, bandejaLimpia: bandejaLimpia, formMinutosCorreos: formMinutosCorreos, minutosCorreos: minutosCorreos, vjSumaPres: vjSumaPres, vjRepartir: vjRepartir, vjFiltro: vjFiltro, vjSumarAntes: vjSumarAntes, vjNoSugerir: vjNoSugerir, vjDupBorrar: vjDupBorrar, vjDupNo: vjDupNo, formCompraManual: formCompraManual, cmCat: cmCat, guardarCompraManual: guardarCompraManual, formRetiroViaje: formRetiroViaje, vjUsarRetiro: vjUsarRetiro, guardarRetiroViaje: guardarRetiroViaje, resumenViaje: resumenViaje, compartirViaje: compartirViaje, pdfViaje: pdfViaje, vjSumar: vjSumar, vjSacar: vjSacar, calcMostrar: calcMostrar, cerrarCalc: cerrarCalc, alternarCalc: alternarCalc, calcTecla: calcTecla, calcUsar: calcUsar, calcCopiar: calcCopiar, calcHist: calcHist, calcUsarHist: calcUsarHist, formIgualar: formIgualar, igCalc: igCalc, igModo: igModo, guardarIgualar: guardarIgualar, formIgualarTodos: formIgualarTodos, igTodosModo: igTodosModo, igTodosCalc: igTodosCalc, guardarIgualarTodos: guardarIgualarTodos, plModo: plModo, plMonto: plMonto, plMoneda: plMoneda, plPaso: plPaso, plSobre: plSobre, plSobreMonto: plSobreMonto, plOrigen: plOrigen, plCopiar: plCopiar, plSacar: plSacar, plSinCorreo: plSinCorreo, rvSacadas: rvSacadas, rvSacadasNo: rvSacadasNo, formAjenas: formAjenas, ajenaAgregar: ajenaAgregar, ajenaNombre: ajenaNombre, ajenaQuitar: ajenaQuitar, avisoTipo: avisoTipo, avisoDiasPago: avisoDiasPago, avisoSilencio: avisoSilencio, avisoCorreo: avisoCorreo, avisoCorreoHora: avisoCorreoHora, avisosTelefono: avisosTelefono, probarAviso: probarAviso,
     formActualizar: formActualizar, copiarCodigo: copiarCodigo, volverAnterior: volverAnterior, actualizarApp: actualizarApp,
     formNuevaLista: formNuevaLista, nlIcono: nlIcono, crearListaNueva: crearListaNueva, crearConBase: crearConBase, abrirLista: abrirLista, modoLista: modoLista, marcarItem: marcarItem,
     agregarItem: agregarItem, cantItem: cantItem, formItem: formItem, guardarItem: guardarItem, quitarItem: quitarItem, fotoItem: fotoItem, quitarFotoItem: quitarFotoItem, verItem: verItem,
