@@ -855,6 +855,13 @@ function num_(v) {
 function texto_(v) {
   return v === null || v === undefined ? '' : String(v).trim();
 }
+/** v2.19.2 (#75): autorización para comparar. La hoja convierte "00102853" en el número 102853 → se comparan sin ceros a la izquierda. */
+function autKey_(v) { var s = texto_(v); return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : s; }
+/** v2.19.2 (#75): huella de una compra del correo (tarjeta, monto, moneda, minuto y comercio) por si la autorización no coincide */
+function huellaCompra_(fecha, monto, moneda, cuenta, comercio) {
+  var d = fecha instanceof Date ? fecha : new Date(fecha); if (isNaN(d.getTime())) return '';
+  return [Math.floor(d.getTime() / 60000), Math.round((Number(monto) || 0) * 100), texto_(moneda) || 'CRC', texto_(cuenta).toLowerCase(), texto_(comercio).toLowerCase().replace(/\s+/g, ' ')].join('|');
+}
 
 /** Lee una lista de la pestaña Config por el título de su columna (ej. "Categorías"). */
 function listaConfig_(titulo) {
@@ -1043,7 +1050,7 @@ function guardarMovimiento_(m) {
     var t = leerTabla_('Movimientos', 'Fecha');
     // v2.3.1: un movimiento nuevo con el mismo número de autorización/documento no se agrega dos veces
     if (!m.fila && m.autorizacion) {
-      var ya = t.filas.filter(function (r) { return texto_(r['Autorización']) === String(m.autorizacion); })[0];
+      var ya = t.filas.filter(function (r) { return autKey_(r['Autorización']) === autKey_(m.autorizacion); })[0];
       if (ya) return ya._fila;
     }
     // el origen tiene que ser uno de la lista de Config (si la columna tiene validación, otro valor da error)
@@ -2241,7 +2248,10 @@ function leerCorreos_(guardar) {
 
   var mov = leerTabla_('Movimientos', 'Fecha');
   var autorizaciones = {};
-  mov.filas.forEach(function (r) { var a = texto_(r['Autorización']); if (a) autorizaciones[a] = true; });
+  mov.filas.forEach(function (r) { var a = autKey_(r['Autorización']); if (a) autorizaciones[a] = true; });
+  // v2.19.2 (#75): red de seguridad: compras del correo ya anotadas (misma tarjeta, monto, moneda, minuto y comercio)
+  var huellas = {};
+  mov.filas.forEach(function (r) { if (texto_(r['Origen']) === 'Correo') { var k = huellaCompra_(r['Fecha'], r['Monto'], r['Moneda'], r['Cuenta / tarjeta'], r['Comercio / descripción']); if (k) huellas[k] = true; } });
   var unidas = {};   // v2.17 (#67): filas manuales ya unidas en esta vuelta
   var cuentas = leerTabla_('Cuentas', 'Nombre (único)').filas;
   var reglas = leerTabla_('Reglas', 'Si el comercio contiene').filas;
@@ -2267,8 +2277,8 @@ function leerCorreos_(guardar) {
     if (esFamilia4(tx.ultimos4) && !tx.cuentaNombre) {
       if (familia[tx.ultimos4].pausada) {   // v2.13.0 (#57): tarjeta de la familia pausada → no se anota ni se pregunta
         resumen.detalle.push('⏸ [' + etiquetaBanco + '] tarjeta de la familia ••' + tx.ultimos4 + ' (pausada) · ' + (tx.comercio || '') + ' · no se anota');
-        if (guardar && !autorizaciones[tx.autorizacion]) { saltadas['f' + tx.ultimos4] = (saltadas['f' + tx.ultimos4] || 0) + 1; props_().setProperty('AJENAS_SALTADAS', JSON.stringify(saltadas)); }
-        autorizaciones[tx.autorizacion] = true;
+        if (guardar && !autorizaciones[autKey_(tx.autorizacion)]) { saltadas['f' + tx.ultimos4] = (saltadas['f' + tx.ultimos4] || 0) + 1; props_().setProperty('AJENAS_SALTADAS', JSON.stringify(saltadas)); }
+        autorizaciones[autKey_(tx.autorizacion)] = true;
         return;
       }
       if (/pago de tarjeta/i.test(tx.tipoMov || '')) { resumen.detalle.push('👪 [' + etiquetaBanco + '] pago de la tarjeta de la familia ••' + tx.ultimos4 + ' · no se anota'); return; }
@@ -2279,13 +2289,16 @@ function leerCorreos_(guardar) {
     if (tx.ultimos4 && !tx.cuentaNombre && ajenas[tx.ultimos4] && !ajenas[tx.ultimos4].off && !esMia4(tx.ultimos4)) {   // v2.13.0: .off = sin ignorar (vuelve a preguntar)
       resumen.ajenas = (resumen.ajenas || 0) + 1;
       resumen.detalle.push('🚫 [' + etiquetaBanco + '] tarjeta ••' + tx.ultimos4 + ' (no es mía) · ' + (tx.comercio || '') + ' · no se anota');
-      if (guardar && !autorizaciones[tx.autorizacion]) { saltadas[tx.ultimos4] = (saltadas[tx.ultimos4] || 0) + 1; props_().setProperty('AJENAS_SALTADAS', JSON.stringify(saltadas)); }
-      autorizaciones[tx.autorizacion] = true;
+      if (guardar && !autorizaciones[autKey_(tx.autorizacion)]) { saltadas[tx.ultimos4] = (saltadas[tx.ultimos4] || 0) + 1; props_().setProperty('AJENAS_SALTADAS', JSON.stringify(saltadas)); }
+      autorizaciones[autKey_(tx.autorizacion)] = true;
       return;
     }
-    if (autorizaciones[tx.autorizacion]) { resumen.duplicados++; return; }
-    autorizaciones[tx.autorizacion] = true;
+    if (autorizaciones[autKey_(tx.autorizacion)]) { resumen.duplicados++; return; }
+    autorizaciones[autKey_(tx.autorizacion)] = true;
     var fila = completarCompra_(tx, cuentas, reglas);
+    var huella = huellaCompra_(fila['Fecha'], fila['Monto'], fila['Moneda'], fila['Cuenta / tarjeta'], fila['Comercio / descripción']);
+    if (huella && huellas[huella]) { resumen.duplicados++; return; }   // v2.19.2 (#75): ya estaba (la autorización quedó distinta en la hoja)
+    if (huella) huellas[huella] = true;
     if (tx.esFamilia) { fila['Sobre'] = ''; resumen.familia = (resumen.familia || 0) + 1; }
     // v2.17 (#67): si ya la anotaste a mano (no llegaba el correo), se une con la tuya en vez de anotarla dos veces
     // v2.18: el cobro real del IVA de un servicio (Google One, Netflix…) confirma el IVA que la app anotó estimado
@@ -2318,6 +2331,7 @@ function leerCorreos_(guardar) {
       fila['Monto'] + ' ' + fila['Moneda'] + ' · ' + (fila['Cuenta / tarjeta'] || 'sin cuenta') + ' · ' + (fila['Categoría'] || 'sin categoría'));
     if (guardar) {
       var n = primeraFilaVacia_(mov.hoja, mov.filaEnc, mov.cols['Fecha']);
+      try { if (mov.cols['Autorización']) mov.hoja.getRange(n, mov.cols['Autorización']).setNumberFormat('@'); } catch (e) { /* v2.19.2 (#75): que la hoja no le quite los ceros */ }
       escribirFila_(mov.hoja, n, mov.cols, fila);
     }
   }
@@ -2637,7 +2651,7 @@ function buscarIVAEstimado_(mov, fila, unidas) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.19.0';
+var VERSION_APP = '2.19.2';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 

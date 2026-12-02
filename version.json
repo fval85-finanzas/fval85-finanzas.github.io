@@ -1,8 +1,8 @@
 {
- "web": "2.19.1",
- "servidor": "2.19.0",
- "sha256": "f466b5436c6676e8509dae7e1876331ba4d03b8f59875a73ad8dbffda4da6b8c",
- "novedades": "⚠ Aviso antes de guardar si un gasto deja una cuenta de ahorros en negativo (\"Te queda ₡…\" mientras escribís) · opción 💵 Efectivo que no sale de ninguna cuenta",
+ "web": "2.19.2",
+ "servidor": "2.19.2",
+ "sha256": "3fa92fa0c7199d3cc0b5d307f1c7f6f9c90348f7a24343c98f7e0a9998ff45f7",
+ "novedades": "Las compras del BCR ya no se anotan dos veces (la autorización con ceros adelante se compara bien) · primera versión que se instala sola desde la app",
  "manifiesto": {
   "timeZone": "America/Costa_Rica",
   "dependencies": {},
