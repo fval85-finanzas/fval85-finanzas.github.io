@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.20.0';
+  var VERSION_WEB = '2.21.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -158,6 +158,7 @@ var App = (function () {
     guardarSobresMov: function (args) { D.sobresMov = (D.sobresMov || []).concat(args[0].map(function (x) { return Object.assign({ fila: 0 }, x); })); },
     eliminarGrupoSobres: function (args) { D.sobresMov = (D.sobresMov || []).filter(function (x) { return x.grupo !== args[0]; }); },
     guardarReglaSobre: function () { /* solo afecta correos futuros */ },
+    guardarServicios: function (args) { if (ajYa()) { AJ.servicios = args[0]; guardar('mf-aj', JSON.stringify(AJ)); } },   // v2.21.0 (#73)
     // v2.20.0 (#77): borrar al instante. El servidor borra la fila y las de abajo suben un número: aquí se hace lo mismo
     // (también en Movimientos de sobres y Abonos tasa cero) para que lo que se anote después apunte a la fila correcta.
     eliminarMovimiento: function (args) {
@@ -570,7 +571,7 @@ var App = (function () {
     return '';
   }
   function avisosInicio(res) {
-    var h = tarjetasVersion() + tarjetaSalario() + tarjetaPlanes();
+    var h = tarjetasVersion() + tarjetaSalario() + tarjetaServicios() + tarjetaPlanes();
     var linea = function (icono, texto, accion, alerta) {
       return '<button class="linea-aviso' + (alerta ? ' alerta' : '') + '" onclick="' + accion + '"><span class="li-ic">' + icono + '</span><span class="li-t">' + texto + '</span><span class="enlace">Ver ›</span></button>';
     };
@@ -4498,7 +4499,8 @@ var App = (function () {
       '<div class="chips rap-tipos">' + (fam ? [['Gasto', 'Compra'], ['Ingreso', '↩ Devolución']] : [['Gasto', 'Gasto'], ['Ingreso', 'Ingreso']]).map(function (t) {   // v2.18: con la tarjeta de la familia, "Ingreso" es una devolución / crédito
         return '<button class="chip' + (rap.tipo === t[0] ? ' on' : '') + '" onclick="App.rapTipo(\'' + t[0] + '\')">' + t[1] + '</button>';
       }).join('') + (sinServidorSobres() ? '' : '<button class="chip" onclick="App.formMover()">Mover</button>') + '<button class="chip" onclick="App.formAcciones()">Otros ⋯</button></div>' +
-      '<button class="rap-pegar" onclick="App.rapPegar()">📋 <span>Pegar mensaje del banco</span></button>' +
+      (rap.servicio ? '<div class="sv-banner">🧾 Pago de <b>' + esc(rap.comercio) + '</b> · se marca pagado al guardar' + (rap.servicio.antes ? '<span class="suave chico"> · mes pasado ' + din(rap.servicio.antes.monto, rap.servicio.antes.moneda || 'CRC') + '</span>' : '') + '</div>' :   // v2.21.0 (#73)
+      '<button class="rap-pegar" onclick="App.rapPegar()">📋 <span>Pegar mensaje del banco</span></button>') +
       '<div class="rap-fila"><button class="chip" onclick="App.rapMoneda()" aria-label="Cambiar moneda">₡ ⇄ $</button>' +
       '<select id="rp-cuenta" class="rap-cuenta" onchange="App.rapCuenta(this.value)" aria-label="Tarjeta o cuenta">' + opciones(cuentas, rap.cuenta, sinCuentaTexto()) +
         (rap.tipo === 'Gasto' || fam ? cuentasFamilia().map(function (k) { return '<option value="' + esc(k) + '"' + (k === rap.cuenta ? ' selected' : '') + '>' + esc(etiquetaFamilia(k)) + '</option>'; }).join('') : '') +
@@ -4561,6 +4563,7 @@ var App = (function () {
     if (C.esFamilia(m) && m.tipo === 'Ingreso' && !m.comercio) m.comercio = 'Devolución';
     guardar('mf-rap-cuenta', rap.cuenta === 'Efectivo' ? '' : rap.cuenta || '');
     encolar('guardarMovimiento', [m], 'Nuevo: ' + (nombreBonito(m.comercio) || m.categoria || m.tipo) + ' · ' + txt(monto, m.moneda));
+    if (rap.servicio) svMarcar(rap.servicio.id, rap.servicio.ciclo, { f: m.fecha, monto: monto, moneda: m.moneda }, rap.comercio);   // v2.21.0 (#73)
     hecho('✅ ' + (m.tipo === 'Ingreso' ? 'Ingreso' : 'Gasto') + ' de ' + txt(monto, m.moneda) + ' guardado');
   }
   /** Lee el SMS o correo del banco que la persona copió y llena el monto, comercio y tarjeta */
@@ -5685,6 +5688,109 @@ var App = (function () {
       '<div class="dos" style="margin-top:10px"><button class="btn" onclick="App.salarioLlego()">✓ Sí, llegó</button><button class="btn sec" onclick="App.formSalarioOtro()">Otro monto</button></div>' +
       '<button class="enlace-editar" style="margin:6px auto 0" onclick="App.salarioManana()">Todavía no · recordarme mañana</button></div>';
   }
+  // ---- v2.21.0 (#73): recordatorios de pago de servicios (teléfonos, luz, agua…). Se guardan en el servidor (propiedad SERVICIOS).
+  var SV_ICOS = ['📱', '🌐', '💡', '🚰', '🗑', '📺', '🔥', '🏠', '🛡', '🎓', '🚗', '🧾'];
+  function ajYa() { if (!AJ && D && D.ajustes) AJ = D.ajustes; if (!AJ) AJ = leerJSONSeguro('mf-aj'); return AJ; }
+  function svRaw() { return ajYa() ? AJ.servicios : undefined; }
+  function svCfg() { return C.serviciosConfig(svRaw(), new Date()); }
+  function svGuardar(cfg, desc) { encolar('guardarServicios', [cfg], desc); }
+  var svIniciado = false;
+  /** La primera vez (el servidor no tiene lista) guarda la lista de base, para que la fecha de inicio quede fija */
+  function svAsegurar() { if (!svIniciado && AJ && AJ.servicios === null && D) { svIniciado = true; svGuardar(svCfg(), 'Servicios por pagar: lista inicial'); } }
+  function svCuando(s) {
+    if (s.dias === null) return ['g', 'ya se puede pagar'];
+    if (s.dias < 0) return ['r', 'venció hace ' + (-s.dias) + ' día' + (s.dias === -1 ? '' : 's')];
+    if (s.dias === 0) return ['r', 'vence HOY'];
+    if (s.dias === 1) return ['r', 'vence mañana'];
+    if (s.dias <= 3) return ['n', 'vence en ' + s.dias + ' días'];
+    return ['g', 'vence el ' + s.vence.getDate() + ' ' + MESES_C[s.vence.getMonth()]];
+  }
+  function tarjetaServicios() {
+    if (!ajYa() || AJ.servicios === undefined) return '';   // servidor viejo: no se muestra
+    svAsegurar();
+    var e = C.serviciosEstado(svRaw(), new Date()); if (!e.pendientes.length) return '';
+    return '<div class="caja sv-caja"><div class="fila"><b style="font-size:15px">🧾 Servicios por pagar</b><span class="sv-cuenta">' + e.pendientes.length + ' de ' + e.lista.length + '</span></div>' +
+      e.pendientes.map(function (s) {
+        var q = svCuando(s);
+        return '<div class="sv-fila"><span class="sv-ico">' + esc(s.ico) + '</span><span class="sv-n"><b>' + esc(s.nombre) + '</b><span class="suave chico">desde el ' + s.inicio.getDate() + ' ' + MESES_C[s.inicio.getMonth()] + (s.vence ? ' · vence el ' + s.vence.getDate() : '') + '</span>' +
+          '<span class="sv-tag ' + q[0] + '">' + q[1] + '</span></span><button class="sv-pago" onclick="App.svPague(\'' + s.id + '\')">✓ Pagué</button></div>';
+      }).join('') +
+      (e.pagados.length ? '<div class="suave chico sv-pagados">Ya pagados: ' + e.pagados.map(function (s) { return '<button class="enlace-editar" onclick="App.svPague(\'' + s.id + '\')">' + esc(s.ico + ' ' + s.nombre) + ' ✓</button>'; }).join(' ') + '</div>' : '') +
+      '<div class="suave chico" style="text-align:center">Te aviso cada ' + e.cadaDias + ' día' + (e.cadaDias === 1 ? '' : 's') + ' hasta que lo marqués · <button class="enlace-editar" onclick="App.formServicios()">Editar</button></div></div>';
+  }
+  function svBuscar(id) { return C.serviciosEstado(svRaw(), new Date()).lista.filter(function (x) { return x.id === id; })[0]; }
+  function svPague(id) {
+    var s = svBuscar(id); if (!s) return;
+    var mes = MESES[s.inicio.getMonth()];
+    if (s.estado === 'pagado') {
+      return abrir('<h2>' + esc(s.ico + ' ' + s.nombre) + '</h2><div class="suave">Ya está pagado el de ' + mes + (s.pago && s.pago.monto ? ': ' + din(s.pago.monto, s.pago.moneda || 'CRC') : '') + (s.pago && s.pago.f ? ' · ' + fechaCorta(s.pago.f) : '') + '.</div>' +
+        '<div class="acciones"><button class="btn sec" onclick="App.svDesmarcar(\'' + id + '\')">Marcar como NO pagado</button><button class="btn sec" onclick="App.cerrar()">Cerrar</button></div>');
+    }
+    abrir('<h2>' + esc(s.ico + ' ' + s.nombre) + '</h2><div class="suave">El de ' + mes + (s.vence ? ' · vence el ' + s.vence.getDate() + ' ' + MESES_C[s.vence.getMonth()] : '') + (s.anterior && s.anterior.monto ? ' · mes pasado ' + din(s.anterior.monto, s.anterior.moneda || 'CRC') : '') + '</div>' +
+      '<div class="acciones"><button class="btn" onclick="App.svAnotar(\'' + id + '\')">Anotar el pago</button><button class="btn sec" onclick="App.svSoloMarcar(\'' + id + '\')">Solo marcar pagado</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>' +
+      '<div class="suave chico" style="margin-top:8px">“Solo marcar” sirve si ya lo anotaste, lo pagó otra persona o llegó por correo.</div>');
+  }
+  function svAnotar(id) {
+    var s = svBuscar(id); if (!s) return;
+    formRapido('Gasto', s.cuenta && cuentaValida(s.cuenta) ? s.cuenta : '');
+    rap.comercio = s.nombre;
+    rap.categoria = (D.categorias || []).indexOf(s.categoria) >= 0 ? s.categoria : ((D.categorias || []).filter(function (c) { return /servicio/i.test(c); })[0] || '');
+    rap.servicio = { id: s.id, ciclo: s.ciclo, antes: s.anterior && s.anterior.monto ? s.anterior : null };
+    pintarRapido();
+  }
+  function svMarcar(id, ciclo, pago, nombre) { svGuardar(C.serviciosMarcar(svRaw(), id, ciclo, pago, new Date()), (pago ? '✓ Pagado: ' : 'No pagado: ') + (nombre || id)); }
+  function svSoloMarcar(id) { var s = svBuscar(id); if (!s) return; svMarcar(id, s.ciclo, { f: new Date().toISOString() }, s.nombre); cerrar(); toast('✓ ' + s.nombre + ' quedó pagado'); pintar(); }
+  function svDesmarcar(id) { var s = svBuscar(id); if (!s) return; svMarcar(id, s.ciclo, null, s.nombre); cerrar(); toast(s.nombre + ' vuelve a estar por pagar'); pintar(); }
+  // Ajustes → Avisos → Servicios por pagar
+  function formServicios() {
+    var c = svCfg();
+    abrir('<h2>🧾 Servicios por pagar</h2><div class="suave">Te aviso desde el día en que se puede pagar hasta que lo marqués pagado. Tocá uno para editarlo; el interruptor lo pausa.</div>' +
+      '<div class="caja sinpad" style="margin-top:10px">' + c.lista.map(function (s) {
+        return '<div class="opcion"><span class="ico" style="width:36px;height:36px;border-radius:10px;background:var(--fondo);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:18px">' + esc(s.ico || '🧾') + '</span>' +
+          '<span class="cuerpo" style="cursor:pointer" onclick="App.formServicio(\'' + s.id + '\')"><span class="nombre" style="display:block">' + esc(s.nombre) + '</span><span class="det" style="display:block">desde el ' + s.desde + (s.vence ? ' · vence el ' + s.vence : ' · sin vencimiento') + (s.cuenta ? ' · ' + esc(etiquetaCuenta(s.cuenta)) : '') + '</span></span>' +
+          interruptor('sv-on-' + s.id, s.activo !== false, 'App.svActivo(\'' + s.id + '\',this.checked)', s.nombre) + '</div>';
+      }).join('') + '</div>' +
+      '<button class="btn sec" style="margin-top:10px" onclick="App.formServicio()">＋ Agregar servicio</button>' +
+      '<label class="campo"><span>Avisar cada</span><select id="sv-cada" onchange="App.svCada(this.value)">' + [1, 2, 3, 4, 5, 7].map(function (n) { return '<option value="' + n + '"' + (n === c.cadaDias ? ' selected' : '') + '>' + n + ' día' + (n === 1 ? '' : 's') + '</option>'; }).join('') + '</select></label>' +
+      '<div class="suave chico">Además siempre te aviso el día antes y el día que vence. Los avisos se encienden o apagan en Ajustes → Avisos → “Servicios por pagar”.</div>' +
+      '<div class="acciones"><button class="btn sec" onclick="App.cerrar()">Cerrar</button></div>');
+  }
+  function svCambiarLista(fn, desc) { var c = svCfg(); c.lista = c.lista.map(function (x) { return Object.assign({}, x); }); fn(c); svGuardar(c, desc); }
+  function svActivo(id, on) { svCambiarLista(function (c) { c.lista.forEach(function (x) { if (x.id === id) x.activo = !!on; }); }, (on ? 'Activar' : 'Pausar') + ' servicio'); toast(on ? 'Servicio activo' : 'Servicio pausado: no te aviso', 2000); }
+  function svCada(n) { svCambiarLista(function (c) { c.cadaDias = Number(n) || 2; }, 'Servicios: avisar cada ' + n + ' días'); toast('Te aviso cada ' + n + ' día' + (Number(n) === 1 ? '' : 's'), 2000); }
+  function formServicio(id) {
+    var s = id ? svCfg().lista.filter(function (x) { return x.id === id; })[0] : null;
+    s = s || { nombre: '', ico: '🧾', desde: '', vence: '', cuenta: '', categoria: (D.categorias || []).filter(function (c) { return /servicio/i.test(c); })[0] || '' };
+    var cuentas = D.cuentas.filter(function (c) { return c.activa; }).map(function (c) { return c.nombre; });
+    abrir('<h2>' + (id ? 'Editar servicio' : 'Nuevo servicio') + '</h2>' +
+      '<label class="campo"><span>Nombre</span><input id="sv-nombre" maxlength="40" placeholder="Ej.: Luz" value="' + esc(s.nombre) + '"></label>' +
+      '<input type="hidden" id="sv-ico" value="' + esc(s.ico || '🧾') + '"><div class="chips sv-icos">' + SV_ICOS.map(function (i) { return '<button class="chip' + (i === (s.ico || '🧾') ? ' on' : '') + '" onclick="App.svIco(this,\'' + i + '\')">' + i + '</button>'; }).join('') + '</div>' +
+      '<div class="dos"><label class="campo"><span>Se puede pagar desde el día</span><input id="sv-desde" type="number" min="1" max="31" inputmode="numeric" value="' + esc(String(s.desde || '')) + '"></label>' +
+      '<label class="campo"><span>Vence el día (opcional)</span><input id="sv-vence" type="number" min="1" max="31" inputmode="numeric" value="' + esc(String(s.vence || '')) + '"></label></div>' +
+      '<label class="campo"><span>Lo pago con (opcional)</span><select id="sv-cuenta">' + opciones(cuentas, s.cuenta, 'Sin elegir') + '</select></label>' +
+      '<label class="campo"><span>Categoría</span><select id="sv-cat">' + opciones(D.categorias || [], s.categoria, 'Sin categoría') + '</select></label>' +
+      '<div class="acciones"><button class="btn" onclick="App.svGuardarUno(\'' + (id || '') + '\')">Guardar</button>' +
+      (id ? '<button class="btn sec" id="sv-quitar" style="color:var(--rojo)" onclick="App.svQuitar(\'' + id + '\')">Quitar servicio</button>' : '') +
+      '<button class="btn sec" onclick="App.formServicios()">Volver</button></div>');
+  }
+  function svIco(b, i) { $('sv-ico').value = i; b.parentNode.querySelectorAll('.chip').forEach(function (x) { x.classList.toggle('on', x === b); }); }
+  function svGuardarUno(id) {
+    var nombre = val('sv-nombre').trim(), desde = parseInt(val('sv-desde'), 10), vt = val('sv-vence').trim(), vence = vt ? parseInt(vt, 10) : null;
+    if (!nombre) return toast('Escribí el nombre.');
+    if (!(desde >= 1 && desde <= 31)) return toast('El día desde tiene que ser del 1 al 31.');
+    if (vt && !(vence >= 1 && vence <= 31)) return toast('El día que vence tiene que ser del 1 al 31 (o dejalo vacío).');
+    var datos = { nombre: nombre, ico: val('sv-ico') || '🧾', desde: desde, vence: vence, cuenta: val('sv-cuenta'), categoria: val('sv-cat') };
+    svCambiarLista(function (c) {
+      if (id) c.lista.forEach(function (x) { if (x.id === id) Object.assign(x, datos); });
+      else c.lista.push(Object.assign({ id: 's' + Date.now().toString(36), activo: true, inicio: C.isoDia(new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 7)) }, datos));
+    }, (id ? 'Editar' : 'Nuevo') + ' servicio: ' + nombre);
+    toast('✓ ' + nombre + ' guardado', 2000); formServicios(); if (pantalla === 'inicio') pintar();
+  }
+  function svQuitar(id) {
+    var b = $('sv-quitar'); if (!b.dataset.ok) { b.dataset.ok = '1'; b.textContent = 'Tocá otra vez para quitarlo'; return; }
+    svCambiarLista(function (c) { c.lista = c.lista.filter(function (x) { return x.id !== id; }); }, 'Quitar servicio');
+    toast('Servicio quitado', 2000); formServicios();
+  }
   function salarioManana() { var s = salarioPendiente(); if (!s) return; guardar('mf-sal-pos', JSON.stringify({ f: s.fecha.toDateString(), hasta: new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + 1).getTime() })); pintar(); toast('Te lo recuerdo mañana'); }
   function formSalarioOtro() {
     var s = salarioPendiente() || { monto: (salCfg() || {}).monto || 0, moneda: 'CRC' };
@@ -5764,7 +5870,7 @@ var App = (function () {
 
   // ---------------------------------------------------------------- AVISOS (A + C)
   var TIPOS_AVISO = [['asignar', '✉', 'Por asignar a sobres', ''], ['revisar', '⚠', 'Por revisar', 'sin categoría'], ['salario', '💰', 'Día de salario', 'según tus fechas de pago'],
-    ['tarjeta', '💳', 'Pago de tarjeta', ''], ['negativo', '🔴', 'Sobre en negativo', ''], ['viaje', '✈', 'Viajes', 'resumen de cada día mientras dura el viaje'], ['presupuesto', '📊', 'Presupuesto', 'al 80% y cuando te pasás'], ['super', '🛒', 'Super y Otros', '“¿este sirve?” y cambios en tus listas'], ['version', '⬆', 'Versión nueva de la app', '']];
+    ['tarjeta', '💳', 'Pago de tarjeta', ''], ['negativo', '🔴', 'Sobre en negativo', ''], ['viaje', '✈', 'Viajes', 'resumen de cada día mientras dura el viaje'], ['presupuesto', '📊', 'Presupuesto', 'al 80% y cuando te pasás'], ['super', '🛒', 'Super y Otros', '“¿este sirve?” y cambios en tus listas'], ['servicios', '🧾', 'Servicios por pagar', 'teléfonos, luz, agua… hasta que los marqués pagados'], ['version', '⬆', 'Versión nueva de la app', '']];
   function avCfg() { var a = PREFS().avisos || {}; a.tipos = a.tipos || {}; a.silencio = a.silencio || { d: 22, h: 7 }; a.correo = a.correo || { activo: false, hora: 20, siempre: false }; return a; }
   function avisosTel() { return guardado('mf-avisos-tel', 'no') === 'si' && typeof Notification !== 'undefined' && Notification.permission === 'granted'; }
   function grupoAvisos() {
@@ -5772,6 +5878,7 @@ var App = (function () {
     var horas = function (id, v, fn) { var h = '<select id="' + id + '" onchange="' + fn + '">'; for (var i = 0; i < 24; i++) h += '<option value="' + i + '"' + (Number(v) === i ? ' selected' : '') + '>' + (i === 0 ? '12 a.m.' : i < 12 ? i + ' a.m.' : i === 12 ? '12 p.m.' : (i - 12) + ' p.m.') + '</option>'; return h + '</select>'; };
     return grupo('av', '🔔', '#FF8A3D', 'Avisos', (tel ? 'En el teléfono' : 'Teléfono apagado') + ' · ' + (a.correo.activo ? 'correo ' + (a.correo.hora > 12 ? a.correo.hora - 12 + ' p.m.' : a.correo.hora + ' a.m.') : 'sin correo'),
       opcion('campana', 'Avisos en el teléfono', 'Chrome revisa sola 1 o 2 veces al día y te avisa en la barra', interruptor('av-tel', tel, 'App.avisosTelefono(this.checked)', 'Avisos en el teléfono')) +
+      (AJ && AJ.servicios !== undefined ? opcion('calendario', 'Servicios por pagar', (function () { var c = svCfg(), n = c.lista.filter(function (x) { return x.activo !== false; }).length; return n + ' servicio' + (n === 1 ? '' : 's') + ' · aviso cada ' + c.cadaDias + ' día' + (c.cadaDias === 1 ? '' : 's') + ' · agregar y editar'; })(), '<span class="flecha">›</span>', 'App.formServicios()') : '') +   // v2.21.0 (#73)
       TIPOS_AVISO.map(function (t) {
         if (t[0] === 'tarjeta') t = t.slice(0, 3).concat([textoDiasPago(a.diasPago) + ', con el monto · el correo trae la semana']);
         var extra = t[0] === 'tarjeta' && a.tipos.tarjeta !== false ? '<div style="padding:0 16px 10px 64px"><label class="campo compacto"><span>Avisar</span><select id="av-dp" onchange="App.avisoDiasPago()">' +
@@ -8345,7 +8452,7 @@ var App = (function () {
     recargar: function () { cargar(function () { toast('Datos actualizados'); }); },
     conectar: conectar, cambiarConexion: cambiarConexion,
     salarioLlego: salarioLlego, formSalarioOtro: formSalarioOtro, salarioManana: salarioManana, formSalario: formSalario, salPrev: salPrev, guardarSalario: guardarSalario, repCero: repCero,
-    rvAjena: rvAjena, formCategorias: formCategorias, catBuscar: catBuscar, categoriaNueva: categoriaNueva, formCategoria: formCategoria, categoriaRenombrar: categoriaRenombrar, categoriaQuitar: categoriaQuitar, formReglas: formReglas, reglaBuscar: reglaBuscar, formRegla: formRegla, guardarRegla: guardarRegla, borrarRegla: borrarRegla, formEditarTC: formEditarTC, etAviso: etAviso, guardarEditarTC: guardarEditarTC, quitarTC: quitarTC, familiaActiva: familiaActiva, ajenaIgnorar: ajenaIgnorar, formAjenaEditar: formAjenaEditar, guardarAjenaEditar: guardarAjenaEditar, presuModo: presuModo, verPresuCat: verPresuCat, guardarPresuCat: guardarPresuCat, formPresupuesto: formPresupuesto, presuSuma: presuSuma, presuPromedios: presuPromedios, guardarPresupuesto: guardarPresupuesto, cierrePresupuesto: cierrePresupuesto, presuSubir: presuSubir, repBorrar: repBorrar, repNo: repNo, formCuentasLista: formCuentasLista, ctaActiva: ctaActiva, rvInactiva: rvInactiva, formRetiroQuitar: formRetiroQuitar, retiroQuitar: retiroQuitar, retiroBorrar: retiroBorrar, formFamilia: formFamilia, formFamiliaTarjeta: formFamiliaTarjeta, guardarFamiliaTarjeta: guardarFamiliaTarjeta, familiaAgregar: familiaAgregar, familiaQuitar: familiaQuitar, tabLista: tabLista, vistaEncargos: vistaEncargos, marcarEnc: marcarEnc, formPagadoEnc: formPagadoEnc, peMedio: peMedio, guardarPagadoEnc: guardarPagadoEnc, formEncargo: formEncargo, feDe: feDe, feSec: feSec, feAuto: feAuto, guardarEncargo: guardarEncargo, fotoEncargo: fotoEncargo, formEncargante: formEncargante, guardarEncargante: guardarEncargante, quitarEncargante: quitarEncargante, cuentasEncargos: cuentasEncargos, mandarCuentaEnc: mandarCuentaEnc, estadoEnc: estadoEnc, pasarMeDeben: pasarMeDeben, baseSeccion: baseSeccion, vistaLista: vistaLista, formPagado: formPagado, guardarPagado: guardarPagado, fiSel: fiSel, fiAuto: fiAuto, bandejaLimpia: bandejaLimpia, formMinutosCorreos: formMinutosCorreos, minutosCorreos: minutosCorreos, vjSumaPres: vjSumaPres, vjRepartir: vjRepartir, vjFiltro: vjFiltro, vjSumarAntes: vjSumarAntes, vjNoSugerir: vjNoSugerir, vjDupBorrar: vjDupBorrar, vjDupNo: vjDupNo, formCompraManual: formCompraManual, cmCat: cmCat, guardarCompraManual: guardarCompraManual, formRetiroViaje: formRetiroViaje, vjUsarRetiro: vjUsarRetiro, guardarRetiroViaje: guardarRetiroViaje, resumenViaje: resumenViaje, compartirViaje: compartirViaje, pdfViaje: pdfViaje, vjSumar: vjSumar, vjSacar: vjSacar, calcMostrar: calcMostrar, cerrarCalc: cerrarCalc, alternarCalc: alternarCalc, calcTecla: calcTecla, calcUsar: calcUsar, calcCopiar: calcCopiar, calcHist: calcHist, calcUsarHist: calcUsarHist, formIgualar: formIgualar, igCalc: igCalc, igModo: igModo, guardarIgualar: guardarIgualar, formIgualarTodos: formIgualarTodos, igTodosModo: igTodosModo, igTodosCalc: igTodosCalc, guardarIgualarTodos: guardarIgualarTodos, plModo: plModo, plMonto: plMonto, plMoneda: plMoneda, plPaso: plPaso, plSobre: plSobre, plSobreMonto: plSobreMonto, plOrigen: plOrigen, plCopiar: plCopiar, plSacar: plSacar, plSinCorreo: plSinCorreo, rvSacadas: rvSacadas, rvSacadasNo: rvSacadasNo, formAjenas: formAjenas, ajenaAgregar: ajenaAgregar, ajenaNombre: ajenaNombre, ajenaQuitar: ajenaQuitar, avisoTipo: avisoTipo, avisoDiasPago: avisoDiasPago, avisoSilencio: avisoSilencio, avisoCorreo: avisoCorreo, avisoCorreoHora: avisoCorreoHora, avisosTelefono: avisosTelefono, probarAviso: probarAviso,
+    rvAjena: rvAjena, formCategorias: formCategorias, catBuscar: catBuscar, categoriaNueva: categoriaNueva, formCategoria: formCategoria, categoriaRenombrar: categoriaRenombrar, categoriaQuitar: categoriaQuitar, formReglas: formReglas, reglaBuscar: reglaBuscar, formRegla: formRegla, guardarRegla: guardarRegla, borrarRegla: borrarRegla, formEditarTC: formEditarTC, etAviso: etAviso, guardarEditarTC: guardarEditarTC, quitarTC: quitarTC, familiaActiva: familiaActiva, ajenaIgnorar: ajenaIgnorar, formAjenaEditar: formAjenaEditar, guardarAjenaEditar: guardarAjenaEditar, presuModo: presuModo, verPresuCat: verPresuCat, guardarPresuCat: guardarPresuCat, formPresupuesto: formPresupuesto, presuSuma: presuSuma, presuPromedios: presuPromedios, guardarPresupuesto: guardarPresupuesto, cierrePresupuesto: cierrePresupuesto, presuSubir: presuSubir, repBorrar: repBorrar, repNo: repNo, formCuentasLista: formCuentasLista, ctaActiva: ctaActiva, rvInactiva: rvInactiva, formRetiroQuitar: formRetiroQuitar, retiroQuitar: retiroQuitar, retiroBorrar: retiroBorrar, formFamilia: formFamilia, formFamiliaTarjeta: formFamiliaTarjeta, guardarFamiliaTarjeta: guardarFamiliaTarjeta, familiaAgregar: familiaAgregar, familiaQuitar: familiaQuitar, tabLista: tabLista, vistaEncargos: vistaEncargos, marcarEnc: marcarEnc, formPagadoEnc: formPagadoEnc, peMedio: peMedio, guardarPagadoEnc: guardarPagadoEnc, formEncargo: formEncargo, feDe: feDe, feSec: feSec, feAuto: feAuto, guardarEncargo: guardarEncargo, fotoEncargo: fotoEncargo, formEncargante: formEncargante, guardarEncargante: guardarEncargante, quitarEncargante: quitarEncargante, cuentasEncargos: cuentasEncargos, mandarCuentaEnc: mandarCuentaEnc, estadoEnc: estadoEnc, pasarMeDeben: pasarMeDeben, baseSeccion: baseSeccion, vistaLista: vistaLista, formPagado: formPagado, guardarPagado: guardarPagado, fiSel: fiSel, fiAuto: fiAuto, bandejaLimpia: bandejaLimpia, svPague: svPague, svAnotar: svAnotar, svSoloMarcar: svSoloMarcar, svDesmarcar: svDesmarcar, formServicios: formServicios, formServicio: formServicio, svActivo: svActivo, svCada: svCada, svIco: svIco, svGuardarUno: svGuardarUno, svQuitar: svQuitar, formMinutosCorreos: formMinutosCorreos, minutosCorreos: minutosCorreos, vjSumaPres: vjSumaPres, vjRepartir: vjRepartir, vjFiltro: vjFiltro, vjSumarAntes: vjSumarAntes, vjNoSugerir: vjNoSugerir, vjDupBorrar: vjDupBorrar, vjDupNo: vjDupNo, formCompraManual: formCompraManual, cmCat: cmCat, guardarCompraManual: guardarCompraManual, formRetiroViaje: formRetiroViaje, vjUsarRetiro: vjUsarRetiro, guardarRetiroViaje: guardarRetiroViaje, resumenViaje: resumenViaje, compartirViaje: compartirViaje, pdfViaje: pdfViaje, vjSumar: vjSumar, vjSacar: vjSacar, calcMostrar: calcMostrar, cerrarCalc: cerrarCalc, alternarCalc: alternarCalc, calcTecla: calcTecla, calcUsar: calcUsar, calcCopiar: calcCopiar, calcHist: calcHist, calcUsarHist: calcUsarHist, formIgualar: formIgualar, igCalc: igCalc, igModo: igModo, guardarIgualar: guardarIgualar, formIgualarTodos: formIgualarTodos, igTodosModo: igTodosModo, igTodosCalc: igTodosCalc, guardarIgualarTodos: guardarIgualarTodos, plModo: plModo, plMonto: plMonto, plMoneda: plMoneda, plPaso: plPaso, plSobre: plSobre, plSobreMonto: plSobreMonto, plOrigen: plOrigen, plCopiar: plCopiar, plSacar: plSacar, plSinCorreo: plSinCorreo, rvSacadas: rvSacadas, rvSacadasNo: rvSacadasNo, formAjenas: formAjenas, ajenaAgregar: ajenaAgregar, ajenaNombre: ajenaNombre, ajenaQuitar: ajenaQuitar, avisoTipo: avisoTipo, avisoDiasPago: avisoDiasPago, avisoSilencio: avisoSilencio, avisoCorreo: avisoCorreo, avisoCorreoHora: avisoCorreoHora, avisosTelefono: avisosTelefono, probarAviso: probarAviso,
     formActualizar: formActualizar, copiarCodigo: copiarCodigo, volverAnterior: volverAnterior, actualizarApp: actualizarApp,
     formNuevaLista: formNuevaLista, nlIcono: nlIcono, crearListaNueva: crearListaNueva, crearConBase: crearConBase, abrirLista: abrirLista, modoLista: modoLista, marcarItem: marcarItem,
     agregarItem: agregarItem, cantItem: cantItem, formItem: formItem, guardarItem: guardarItem, quitarItem: quitarItem, fotoItem: fotoItem, quitarFotoItem: quitarFotoItem, verItem: verItem,

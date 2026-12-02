@@ -751,6 +751,55 @@ var Calc = (function () {
     var antes = sc[mon] - (r || 0), despues = antes - v;
     return { cuenta: c.nombre, moneda: mon, antes: antes, despues: despues, negativo: v > 0 && despues < -0.005, disponible: r !== null && r !== undefined };
   }
+  // ---- v2.21.0 (#73): recordatorios de pago de servicios (teléfonos, luz, agua…)
+  // Cada servicio se puede pagar desde el día `desde` de cada mes ("ciclo" = aaaa-mm en que empezó) hasta que se marca pagado.
+  // cfg = { lista: [{ id, nombre, ico, desde, vence (día o null), cuenta, categoria, activo, inicio: 'aaaa-mm-dd' }], cadaDias, pagos: { 'id@aaaa-mm': { f, monto, moneda } } }
+  var SERVICIOS_BASE = [
+    { id: 'tel1', nombre: 'Mi teléfono', ico: '📱', desde: 26 }, { id: 'tel2', nombre: 'Teléfono de la hija', ico: '📱', desde: 26 },
+    { id: 'internet', nombre: 'Internet', ico: '🌐', desde: 26 }, { id: 'luz', nombre: 'Luz', ico: '💡', desde: 3 }, { id: 'agua', nombre: 'Agua y basura', ico: '🚰', desde: 5 }];
+  function dia0(f) { var d = new Date(f); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+  function diaDelMes(y, m, dia) { return new Date(y, m, Math.min(Math.max(1, dia | 0), new Date(y, m + 1, 0).getDate())); }
+  function claveMes(f) { return f.getFullYear() + '-' + ('0' + (f.getMonth() + 1)).slice(-2); }
+  /** Configuración con valores por defecto. Lo nuevo empieza a contar desde 7 días antes (así el ciclo que acaba de empezar también sale). */
+  function serviciosConfig(cfg, hoy) {
+    var h = dia0(hoy || new Date()), ini = isoDia(new Date(h.getFullYear(), h.getMonth(), h.getDate() - 7));
+    var c = cfg && Array.isArray(cfg.lista) ? cfg : { lista: SERVICIOS_BASE.map(function (s) { return Object.assign({ vence: null, cuenta: '', categoria: 'Servicios', activo: true, inicio: ini }, s); }), cadaDias: 2, pagos: {} };
+    return { lista: c.lista, cadaDias: Math.max(1, Math.min(7, Number(c.cadaDias) || 2)), pagos: c.pagos || {} };
+  }
+  /** Ciclo de un servicio para el día `hoy`: el que empezó el día `desde` más reciente (este mes o el anterior). */
+  function cicloServicio(s, hoy) {
+    var h = dia0(hoy), ini = diaDelMes(h.getFullYear(), h.getMonth(), s.desde);
+    if (ini > h) ini = diaDelMes(h.getFullYear(), h.getMonth() - 1, s.desde);
+    var sig = diaDelMes(ini.getFullYear(), ini.getMonth() + 1, s.desde);
+    var vence = s.vence ? diaDelMes(ini.getFullYear(), ini.getMonth() + (Number(s.vence) >= Number(s.desde) ? 0 : 1), s.vence) : null;
+    return { clave: claveMes(ini), inicio: ini, siguiente: sig, vence: vence };
+  }
+  /** Estado de cada servicio: pendiente (se puede pagar y no se ha marcado), pagado, o espera (todavía no empezó a contar). */
+  function serviciosEstado(cfg, hoy) {
+    var c = serviciosConfig(cfg, hoy), h = dia0(hoy || new Date()), DIA = 86400000;
+    var lista = c.lista.filter(function (s) { return s.activo !== false && Number(s.desde) > 0; }).map(function (s) {
+      var ci = cicloServicio(s, h), pago = c.pagos[s.id + '@' + ci.clave] || null;
+      var mI = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s.inicio || '')), desdeIni = mI ? new Date(+mI[1], +mI[2] - 1, +mI[3]) : null;
+      var estado = pago ? 'pagado' : desdeIni && ci.inicio < desdeIni ? 'espera' : 'pendiente';
+      var dias = ci.vence ? Math.round((ci.vence - h) / DIA) : null, pasaron = Math.round((h - ci.inicio) / DIA);
+      // anterior pagado (para "mes pasado")
+      var ant = cicloServicio(s, new Date(ci.inicio.getFullYear(), ci.inicio.getMonth(), ci.inicio.getDate() - 1)), pAnt = c.pagos[s.id + '@' + ant.clave] || null;
+      return { id: s.id, nombre: s.nombre, ico: s.ico || '🧾', desde: Number(s.desde), venceDia: s.vence ? Number(s.vence) : null, cuenta: s.cuenta || '', categoria: s.categoria || 'Servicios',
+        estado: estado, ciclo: ci.clave, inicio: ci.inicio, siguiente: ci.siguiente, vence: ci.vence, dias: dias, pasaron: pasaron, pago: pago, anterior: pAnt,
+        // aviso cada N días desde que se puede pagar, y siempre 1 día antes y el día que vence
+        avisar: estado === 'pendiente' && (pasaron % c.cadaDias === 0 || dias === 1 || dias === 0) };
+    });
+    var orden = function (a, b) { return (a.dias === null ? 999 : a.dias) - (b.dias === null ? 999 : b.dias) || a.inicio - b.inicio; };
+    var pend = lista.filter(function (x) { return x.estado === 'pendiente'; }).sort(orden);
+    return { lista: lista, pendientes: pend, pagados: lista.filter(function (x) { return x.estado === 'pagado'; }), espera: lista.filter(function (x) { return x.estado === 'espera'; }), cadaDias: c.cadaDias };
+  }
+  /** Marca (o desmarca) pagado el ciclo de un servicio y borra pagos de hace más de 4 meses. Devuelve la cfg nueva. */
+  function serviciosMarcar(cfg, id, ciclo, pago, hoy) {
+    var c = serviciosConfig(cfg, hoy), pagos = Object.assign({}, c.pagos), h = dia0(hoy || new Date()), lim = claveMes(new Date(h.getFullYear(), h.getMonth() - 4, 1));
+    if (pago) pagos[id + '@' + ciclo] = pago; else delete pagos[id + '@' + ciclo];
+    Object.keys(pagos).forEach(function (k) { if (k.split('@')[1] < lim) delete pagos[k]; });
+    return { lista: c.lista, cadaDias: c.cadaDias, pagos: pagos };
+  }
   /** v2.5.6: ¿la transferencia entra o sale de la cuenta anotada? (por la descripción que pone el lector o la persona) */
   function entraTransferencia(m) { return /^\s*(entr[oó]|cr[eé]dito|sinpe de|dep[oó]sito|recib)/i.test(m.comercio || ''); }
   /**
@@ -1248,7 +1297,7 @@ var Calc = (function () {
     sobres: sobres, dinero: dinero, leerNumero: leerNumero, pct: pct, NO_GASTO: NO_GASTO,
     amortizar: amortizar, cuotaNivelada: cuotaNivelada, planTasaCero: planTasaCero, abonosEnMes: abonosEnMes, tipoAbono: tipoAbono, cuentaTasaCero: cuentaTasaCero,
     esTarjeta: esTarjeta, sentidoSobre: sentidoSobre, analizarSobres: analizarSobres, saldosSobres: saldosSobres, reparto: reparto,
-    fondos: fondos, sugerirSubcuenta: sugerirSubcuenta, deudaTarjeta: deudaTarjeta, meDeben: meDeben, esCobro: esCobro, esSobreReal: esSobreReal, esCuentaReal: esCuentaReal, TIPO_SACAR: TIPO_SACAR, TIPO_METER: TIPO_METER, esSacarMeter: esSacarMeter, esCompraTarjeta: esCompraTarjeta, sobresAl: sobresAl, esAhorro: esAhorro, origenes: origenes, efectoCuenta: efectoCuenta, quedaEnCuenta: quedaEnCuenta, movsCuenta: movsCuenta, efectosCuentas: efectosCuentas, normNom: normNom, leerDesde: leerDesde, entraTransferencia: entraTransferencia, saldoCuenta: saldoCuenta, historialSobre: historialSobre, saldosMensualesSobre: saldosMensualesSobre, leerBusqueda: leerBusqueda, coincide: coincide, rangoPeriodo: rangoPeriodo, ultimoCorte: ultimoCorte, presupuesto: presupuesto, periodoPresupuesto: periodoPresupuesto, cortesPrefs: cortesPrefs, esDeCorte: esDeCorte, corteDe: corteDe, periodoCorte: periodoCorte, presupuestoCorte: presupuestoCorte, historialCorte: historialCorte, categoriaPresupuesto: categoriaPresupuesto, promediosPresupuesto: promediosPresupuesto, librePresupuesto: librePresupuesto, cuotasAlCorte: cuotasAlCorte, saldoTasaCeroTarjeta: saldoTasaCeroTarjeta, pagosProximos: pagosProximos, porPagarTarjeta: porPagarTarjeta, flotantePrefs: flotantePrefs, claveFlot: claveFlot, diasFlotante: diasFlotante, corteCompra: corteCompra, flotantesTarjeta: flotantesTarjeta, finCorteDe: finCorteDe, corteSiguiente: corteSiguiente, isoDia: isoDia, FLOT_DEF: FLOT_DEF, tarjetaDesconocida: tarjetaDesconocida, fechasSalario: fechasSalario, esSalario: esSalario, viaje: viaje, enViaje: enViaje, categoriaViaje: categoriaViaje, marcaViaje: marcaViaje, esEfectivo: esEfectivo, esFamilia: esFamilia, efectivoPropioViaje: efectivoPropioViaje, familia4: familia4, personaFamilia: personaFamilia, familiaPrefs: familiaPrefs, SIN_FAMILIA: SIN_FAMILIA, CATS_VIAJE: CATS_VIAJE, aMoneda: aMoneda
+    fondos: fondos, sugerirSubcuenta: sugerirSubcuenta, deudaTarjeta: deudaTarjeta, meDeben: meDeben, esCobro: esCobro, esSobreReal: esSobreReal, esCuentaReal: esCuentaReal, TIPO_SACAR: TIPO_SACAR, TIPO_METER: TIPO_METER, esSacarMeter: esSacarMeter, esCompraTarjeta: esCompraTarjeta, sobresAl: sobresAl, esAhorro: esAhorro, origenes: origenes, efectoCuenta: efectoCuenta, quedaEnCuenta: quedaEnCuenta, SERVICIOS_BASE: SERVICIOS_BASE, serviciosConfig: serviciosConfig, cicloServicio: cicloServicio, serviciosEstado: serviciosEstado, serviciosMarcar: serviciosMarcar, movsCuenta: movsCuenta, efectosCuentas: efectosCuentas, normNom: normNom, leerDesde: leerDesde, entraTransferencia: entraTransferencia, saldoCuenta: saldoCuenta, historialSobre: historialSobre, saldosMensualesSobre: saldosMensualesSobre, leerBusqueda: leerBusqueda, coincide: coincide, rangoPeriodo: rangoPeriodo, ultimoCorte: ultimoCorte, presupuesto: presupuesto, periodoPresupuesto: periodoPresupuesto, cortesPrefs: cortesPrefs, esDeCorte: esDeCorte, corteDe: corteDe, periodoCorte: periodoCorte, presupuestoCorte: presupuestoCorte, historialCorte: historialCorte, categoriaPresupuesto: categoriaPresupuesto, promediosPresupuesto: promediosPresupuesto, librePresupuesto: librePresupuesto, cuotasAlCorte: cuotasAlCorte, saldoTasaCeroTarjeta: saldoTasaCeroTarjeta, pagosProximos: pagosProximos, porPagarTarjeta: porPagarTarjeta, flotantePrefs: flotantePrefs, claveFlot: claveFlot, diasFlotante: diasFlotante, corteCompra: corteCompra, flotantesTarjeta: flotantesTarjeta, finCorteDe: finCorteDe, corteSiguiente: corteSiguiente, isoDia: isoDia, FLOT_DEF: FLOT_DEF, tarjetaDesconocida: tarjetaDesconocida, fechasSalario: fechasSalario, esSalario: esSalario, viaje: viaje, enViaje: enViaje, categoriaViaje: categoriaViaje, marcaViaje: marcaViaje, esEfectivo: esEfectivo, esFamilia: esFamilia, efectivoPropioViaje: efectivoPropioViaje, familia4: familia4, personaFamilia: personaFamilia, familiaPrefs: familiaPrefs, SIN_FAMILIA: SIN_FAMILIA, CATS_VIAJE: CATS_VIAJE, aMoneda: aMoneda
   };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;

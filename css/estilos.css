@@ -1129,3 +1129,23 @@ input.con-calc { padding-right: 50px !important; }
   background: color-mix(in srgb, var(--rojo) 10%, transparent); font-size: 14px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; }
 .neg-bts { display: flex; flex-wrap: wrap; gap: 6px; }
 .neg-bts .btn { flex: 1 1 auto; min-width: 0; margin: 0; padding: 9px 10px; font-size: 13.5px; white-space: nowrap; }
+
+/* v2.21.0 (#73): servicios por pagar */
+.sv-caja { border-color: color-mix(in srgb, var(--acento) 40%, var(--borde, transparent)); gap: 2px; }
+.sv-fila { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--linea, rgba(255,255,255,.08)); }
+.sv-fila:first-of-type { border-top: 0; }
+.sv-ico { width: 34px; height: 34px; border-radius: 10px; background: var(--fondo); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 17px; }
+.sv-n { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sv-n b { font-size: 14px; overflow-wrap: anywhere; }
+.sv-tag { align-self: flex-start; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 8px; margin-top: 2px; }
+.sv-tag.r { background: color-mix(in srgb, var(--rojo) 18%, transparent); color: var(--rojo); }
+.sv-tag.n { background: color-mix(in srgb, var(--acento) 18%, transparent); color: var(--acento); }
+.sv-tag.g { background: var(--fondo); color: var(--suave, #9aa1ab); }
+.sv-pago { flex-shrink: 0; font-size: 12.5px; font-weight: 800; padding: 9px 11px; border-radius: 10px; border: 0; background: var(--relleno); color: var(--sobre-relleno); white-space: nowrap; cursor: pointer; }
+.sv-pagados { margin-top: 4px; }
+.sv-pagados .enlace-editar { display: inline; margin: 0 4px 0 0; }
+.sv-banner { margin: 6px 0 2px; padding: 9px 12px; border-radius: 12px; font-size: 13.5px; background: color-mix(in srgb, var(--verde, #3DD68C) 14%, transparent); border: 1px solid color-mix(in srgb, var(--verde, #3DD68C) 40%, transparent); }
+.sv-icos { flex-wrap: wrap; margin: 6px 0 2px; }
+.sv-icos .chip { font-size: 18px; padding: 6px 9px; }
+.sv-cuenta { font-size: 12px; font-weight: 800; padding: 3px 9px; border-radius: 10px; background: color-mix(in srgb, var(--acento) 18%, transparent); color: var(--acento); white-space: nowrap; }
+.sv-caja > .fila { align-items: center; }

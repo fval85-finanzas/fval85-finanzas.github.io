@@ -1,6 +1,6 @@
 // Service worker: guarda la app para que abra rápido y avisa cuando hay una versión nueva.
 // Al publicar cambios, subí el número de VERSION (y el de VERSION_WEB en js/app.js).
-const VERSION = '2.20.0';
+const VERSION = '2.21.0';
 const CACHE = 'misfinanzas-' + VERSION;
 const ARCHIVOS = [
   './', './index.html', './manifest.webmanifest', './css/estilos.css', './js/calculos.js', './js/tiendas.js', './js/pdf.js', './js/app.js', './js/lector.js', './js/ocr-worker.js', './js/vendor/pdf-lib.min.js',
@@ -128,6 +128,16 @@ async function revisarAvisos() {
           const marca = b.periodo + ':' + b.nivel;
           if (ult['b' + b.cat] !== marca) await mostrar('presu-' + b.cat, '📊 Presupuesto: ' + b.cat + (b.nivel === 100 ? ' · te pasaste' : ' al ' + b.pct + '%'), 'Llevás ' + dinSW(b.gastado, 'CRC') + ' de ' + dinSW(b.limite, 'CRC') + (b.nivel === 100 ? '. Te pasaste por ' + dinSW(-b.quedan, 'CRC') + '.' : ' y faltan ' + b.faltan + ' días. Te quedan ' + dinSW(b.quedan, 'CRC') + '.'), './?ir=presupuesto', 'Ver presupuesto');
           nuevo['b' + b.cat] = marca;
+        }
+        // v2.21.0 (#73): servicios por pagar (cada N días, el día antes y el día que vence; una vez por día)
+        if (si('servicios')) {
+          const sv = (x.servicios || []).filter((s) => s.avisar);
+          const k = sv.map((s) => s.id).join(',');
+          if (sv.length && !repetido('sv', k)) {
+            const det = (x.servicios || []).map((s) => s.ico + ' ' + s.nombre + (s.dias === null ? '' : s.dias < 0 ? ' (vencido)' : s.dias === 0 ? ' (vence HOY)' : s.dias === 1 ? ' (vence mañana)' : ' (vence en ' + s.dias + ' días)')).join(' · ');
+            await mostrar('servicios', '🧾 Servicios por pagar: ' + (x.servicios || []).length, det, './?ir=inicio', 'Ver');
+          }
+          nuevo.sv = k;
         }
         if (si('negativo') && (x.negativos || []).length && !repetido('n', x.negativos.join(','))) await mostrar('negativo', '🔴 Sobre en negativo', x.negativos.join(', '), './?ir=sobres', 'Ver sobres');
         if (si('super') && x.consultas && !repetido('c', x.consultas)) await mostrar('super', '🛒 ' + x.consultas + ' “¿este sirve?” sin responder', 'Abrí Super y Otros', './?ir=super', 'Ver');
