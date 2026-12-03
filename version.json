@@ -1,8 +1,8 @@
 {
- "web": "2.22.0",
- "servidor": "2.22.0",
- "sha256": "0c42c95b8e9dc486fd80b861264a83e83f65c95fa90c9d24854c95b7cf54361a",
- "novedades": "📲 Avisos al instante: las compras del correo del banco te llegan al teléfono en el momento y al abrir la app ya están · 💻 Varios dispositivos: la app se pone al día sola al volver a la ventana y cada 2 minutos. ⚠ Después de actualizar, volvé a correr autorizarActualizaciones en Apps Script (permiso nuevo para mandar avisos).",
+ "web": "2.22.1",
+ "servidor": "2.22.1",
+ "sha256": "50c4249cbfe0145b43d04f6ff197a5a47334461abe7546dae5d9e53fedaa5642",
+ "novedades": "Probar aviso dice el motivo exacto si Firebase no acepta el aviso",
  "manifiesto": {
   "timeZone": "America/Costa_Rica",
   "dependencies": {},

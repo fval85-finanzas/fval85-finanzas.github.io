@@ -2677,7 +2677,7 @@ function buscarIVAEstimado_(mov, fila, unidas) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.22.0';
+var VERSION_APP = '2.22.1';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -3669,16 +3669,33 @@ function enviarPushCompras_(movs, soloId) {
     var c = resp.getResponseCode(), txt = resp.getContentText();
     if (c === 200) enviados++;
     else if (c === 404 || /UNREGISTERED|registration-token-not-registered/i.test(txt)) malos.push(d.token);
-    else console.log('Aviso push ' + c + ' (' + d.nombre + '): ' + txt.slice(0, 300));
+    else { console.log('Aviso push ' + c + ' (' + d.nombre + '): ' + txt.slice(0, 300)); ultimoErrorPush_ = c + ' ' + explicarErrorPush_(c, txt); }
   });
   if (malos.length) guardarDispositivos_(dispositivos_().filter(function (x) { return malos.indexOf(x.token) < 0; }));
   return enviados;
 }
+var ultimoErrorPush_ = '';
+/** v2.22.1: el error de Firebase en palabras (para saber qué falta) */
+function explicarErrorPush_(c, txt) {
+  var m = ''; try { var j = JSON.parse(txt); m = (j.error && (j.error.status + ': ' + j.error.message)) || txt; } catch (e) { m = String(txt || ''); }
+  if (/insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(m)) return '· Falta el permiso de avisos: en Apps Script corré autorizarActualizaciones y aceptá todo. (' + m.slice(0, 160) + ')';
+  if (/has not been used|SERVICE_DISABLED|is disabled/i.test(m)) return '· La API de Firebase Cloud Messaging está apagada en el proyecto. (' + m.slice(0, 160) + ')';
+  if (/SENDER_ID_MISMATCH|THIRD_PARTY_AUTH_ERROR/i.test(m)) return '· El código del dispositivo es de otro proyecto: tocá Apagar aquí y volvé a activar. (' + m.slice(0, 160) + ')';
+  return '· ' + m.slice(0, 260);
+}
 /** Botón "Probar aviso" de Ajustes: manda un movimiento de ejemplo (no se guarda en ninguna parte) */
 function probarPush_(id) {
+  ultimoErrorPush_ = '';
+  if (!dispositivos_().some(function (d) { return d.id === id; })) throw new Error('Este dispositivo no está registrado: tocá Apagar aquí y volvé a activar los avisos.');
   var n = enviarPushCompras_([{ fila: 0, prueba: true, fecha: new Date().toISOString(), comercio: 'Aviso de prueba', monto: 1234, moneda: 'CRC', tipo: 'Gasto', cuenta: 'Mis Finanzas', categoria: 'funciona ✓' }], id);
-  if (!n) throw new Error('No se pudo mandar el aviso. Revisá que este dispositivo tenga los avisos activados (o volvé a activarlos).');
+  if (!n) throw new Error('Firebase no aceptó el aviso: ' + (ultimoErrorPush_ || 'sin detalle (el dispositivo se borró: volvé a activar los avisos).'));
   return { enviados: n };
+}
+/** Para correr desde el editor de Apps Script: manda un aviso de prueba a todos y muestra la respuesta de Firebase */
+function probarAvisoPush() {
+  ultimoErrorPush_ = '';
+  var n = enviarPushCompras_([{ fila: 0, prueba: true, fecha: new Date().toISOString(), comercio: 'Aviso de prueba', monto: 1234, moneda: 'CRC', tipo: 'Gasto', cuenta: 'Mis Finanzas', categoria: 'desde Apps Script' }]);
+  console.log(n ? '✅ Aviso mandado a ' + n + ' dispositivo(s).' : '❌ ' + (ultimoErrorPush_ || 'No hay dispositivos registrados.'));
 }
 
 

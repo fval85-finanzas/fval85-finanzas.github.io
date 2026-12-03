@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.22.0';
+  var VERSION_WEB = '2.22.1';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -5582,7 +5582,7 @@ var App = (function () {
   function idDispositivo() { var id = guardado('mf-disp-id', ''); if (!id) { id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); guardar('mf-disp-id', id); } return id; }
   function nombreDispositivo() {
     var u = navigator.userAgent || '';
-    if (/SM-F9\d\d/.test(u)) return 'Samsung Fold'; if (/Android/.test(u)) return /Mobile/.test(u) ? 'Teléfono Android' : 'Tablet Android';
+    if (/SM-F9\d\d/.test(u)) return 'Samsung Fold'; if (/Android/.test(u)) return Math.min(screen.width, screen.height) < 700 || /Mobile/.test(u) ? 'Teléfono Android' : 'Tablet Android';
     if (/iPhone/.test(u)) return 'iPhone'; if (/iPad/.test(u)) return 'iPad'; if (/Windows/.test(u)) return 'Compu Windows'; if (/Mac OS/.test(u)) return 'Mac'; return 'Compu';
   }
   function pushSoportado() { return 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window; }
