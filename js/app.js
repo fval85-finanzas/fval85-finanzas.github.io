@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.21.0';
+  var VERSION_WEB = '2.22.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -3389,7 +3389,7 @@ var App = (function () {
     var mf = movForm(), cambia = !orig || orig.tipo !== mf.tipo || Math.abs((orig.monto || 0) - mf.monto) > 0.004 || (orig.moneda || 'CRC') !== mf.moneda || C.normNom(orig.cuenta || '') !== C.normNom(mf.cuenta || '');
     if (seguro !== true && cambia) { var q = quedaMov(mf); if (q && q.negativo && preguntaNegativo(q, 'form')) return; }
     var m = {
-      fila: fila || null, control: orig ? { monto: orig.monto } : null,
+      fila: fila || null, control: orig ? ctlMov(orig) : null,
       fecha: fecha, monto: monto, moneda: val('f-moneda'), tipo: val('f-tipo'),
       comercio: val('f-comercio').trim(), lugar: val('f-lugar').trim(), cuenta: val('f-cuenta'),
       categoria: val('f-categoria'), sobre: C.esFamilia({ cuenta: val('f-cuenta') }) ? '' : val('f-sobre'), nota: val('f-nota').trim(),
@@ -3420,9 +3420,11 @@ var App = (function () {
     var orig = movF(fila); if (!orig) { cerrar(); return; }
     borrarYa(orig, '🗑 Movimiento eliminado');
   }
+  /** v2.22.0 (#78 E): control para que Google no toque otra fila si este dispositivo tiene datos viejos (monto + minuto + comercio) */
+  function ctlMov(m) { return { monto: m.monto, fecha: m.fecha, comercio: m.comercio || '' }; }
   /** v2.20.0 (#77): borra en el teléfono al instante y deja el borrado en la cola para Google (antes esperaba a Google) */
   function borrarYa(m, msg) {
-    encolar('eliminarMovimiento', [m.fila, { monto: m.monto }], 'Borrar: ' + (m.comercio || m.tipo) + ' · ' + txt(m.monto, m.moneda));
+    encolar('eliminarMovimiento', [m.fila, ctlMov(m)], 'Borrar: ' + (m.comercio || m.tipo) + ' · ' + txt(m.monto, m.moneda));
     cerrar(); toast(msg);
     if (D) { guardarCache(JSON.stringify(D)); pintar(); }
   }
@@ -3484,7 +3486,7 @@ var App = (function () {
     srv('guardarCuenta', [c], function () {
       var m = movFila ? movPorFila(movFila) : null;
       if (m) {   // v2.9.0: la compra de la tarjeta nueva queda en ella
-        encolar('guardarMovimiento', [{ fila: m.fila, control: { monto: m.monto }, fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: m.tipo, comercio: m.comercio, lugar: m.lugar, cuenta: c.nombre,
+        encolar('guardarMovimiento', [{ fila: m.fila, control: ctlMov(m), fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: m.tipo, comercio: m.comercio, lugar: m.lugar, cuenta: c.nombre,
           categoria: m.categoria, sobre: m.sobre, nota: String(m.nota || '').replace(/\s*·?\s*Tarjeta\s*(?:••|\*+)?\s*\d{4} no est[aá] en Cuentas\s*·?\s*/i, ' ').trim(), origen: m.origen, autorizacion: m.autorizacion, recordarRegla: false }], 'Compra en ' + c.nombre);
       }
       listo(m ? '✅ Tarjeta agregada y compra anotada en ' + c.nombre : '✅ Cuenta guardada');
@@ -4300,7 +4302,7 @@ var App = (function () {
     pasadas.forEach(function (m) {
       var nota = String(m.nota || '').replace(/\.?\s*Tarjeta\s*(?:••|\*+)?\s*\d{4} no est[aá] en Cuentas/i, '').replace(/^\.\s*/, '');
       nota = (nota ? nota + '. ' : '') + 'Tarjeta de la familia (solo viajes)';
-      encolar('guardarMovimiento', [{ fila: m.fila, control: { monto: m.monto }, fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: m.tipo, comercio: m.comercio, lugar: m.lugar, cuenta: 'Familia ••' + u4,
+      encolar('guardarMovimiento', [{ fila: m.fila, control: ctlMov(m), fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: m.tipo, comercio: m.comercio, lugar: m.lugar, cuenta: 'Familia ••' + u4,
         categoria: m.categoria, sobre: '', nota: nota, origen: m.origen, autorizacion: m.autorizacion, recordarRegla: false }], 'Compra de ' + per + ': ' + (m.comercio || ''));
     });
     if (pasadas.length) marcarVistos(pasadas);
@@ -5112,6 +5114,7 @@ var App = (function () {
       token = null; guardar('mf-ses', null, sessionStorage); bloquear();
     }
     ocultoDesde = null;
+    unirPushPendientes();   // v2.22.0 (#78 A)
     // v2.14 (#61): al volver a la app (después de 20 s afuera) se pone al día sola
     if (fuera > 20000 && D && conexion().url && !$('bloqueo').classList.contains('ver')) sincronizarApertura(false, true);
   });
@@ -5563,6 +5566,131 @@ var App = (function () {
       esperar();
     }, function () { listo(); });
   }
+  // ==================================================================== v2.22.0 (#78 A + E) AVISOS AL INSTANTE Y VARIOS DISPOSITIVOS
+  // A) El servidor manda cada compra del correo por Firebase Cloud Messaging; sw.js la guarda (caché mf-cfg → ./__push)
+  //    y aquí se une a los datos al abrir (o en vivo si la app está abierta): se ve sin esperar a Google.
+  var FB_CFG = { apiKey: 'AIzaSyCMxSVEcTd24pPul5zwOR8ZhsLEa9LDcPs', authDomain: 'mis-finanzas-516512.firebaseapp.com', projectId: 'mis-finanzas-516512',
+    storageBucket: 'mis-finanzas-516512.firebasestorage.app', messagingSenderId: '236494239035', appId: '1:236494239035:web:2c984f02dfb75ff840f31e' };
+  var FB_VAPID = 'BOM4d2xJYlXkMFuAV6ndgGSv_kOnWR5i4ikW3yrhhT1BiRjQUfVTN0F7Tclebo-3nhnyQM80_1irsvBQZHvBTlY';
+  var FB_SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
+  function cargarScript(src) { return new Promise(function (ok, mal) { var s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = function () { mal(new Error('No se pudo cargar Firebase (¿sin internet?).')); }; document.head.appendChild(s); }); }
+  function fbMensajeria() {
+    if (window.firebase && window.firebase.messaging) return Promise.resolve(window.firebase.messaging());
+    return cargarScript(FB_SDK + 'firebase-app-compat.js').then(function () { return cargarScript(FB_SDK + 'firebase-messaging-compat.js'); })
+      .then(function () { if (!window.firebase.apps.length) window.firebase.initializeApp(FB_CFG); return window.firebase.messaging(); });
+  }
+  function idDispositivo() { var id = guardado('mf-disp-id', ''); if (!id) { id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); guardar('mf-disp-id', id); } return id; }
+  function nombreDispositivo() {
+    var u = navigator.userAgent || '';
+    if (/SM-F9\d\d/.test(u)) return 'Samsung Fold'; if (/Android/.test(u)) return /Mobile/.test(u) ? 'Teléfono Android' : 'Tablet Android';
+    if (/iPhone/.test(u)) return 'iPhone'; if (/iPad/.test(u)) return 'iPad'; if (/Windows/.test(u)) return 'Compu Windows'; if (/Mac OS/.test(u)) return 'Mac'; return 'Compu';
+  }
+  function pushSoportado() { return 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window; }
+  function pushActivo() { return guardado('mf-push', '') === 'si' && pushSoportado() && Notification.permission === 'granted'; }
+  function pedirTokenPush() {
+    return navigator.serviceWorker.ready.then(function (reg) {
+      return fbMensajeria().then(function (m) { return m.getToken({ vapidKey: FB_VAPID, serviceWorkerRegistration: reg }); });
+    }).then(function (tok) { if (!tok) throw new Error('Firebase no dio el código de este dispositivo.'); return tok; });
+  }
+  function activarPush(b) {
+    if (!pushSoportado()) return toast('Este navegador no permite avisos al instante.', 4000);
+    if (b) b.disabled = true;
+    Notification.requestPermission().then(function (p) {
+      if (p !== 'granted') throw new Error('No diste permiso de notificaciones. Activalo en el candado 🔒 de la barra de direcciones → Notificaciones → Permitir.');
+      return pedirTokenPush();
+    }).then(function (tok) {
+      guardar('mf-push-token', tok); guardar('mf-push-t', String(Date.now()));
+      return llamar('registrarDispositivo', [{ id: idDispositivo(), token: tok, nombre: nombreDispositivo(), sonido: true }]);
+    }).then(function (l) {
+      guardar('mf-push', 'si'); if (ajYa()) { AJ.dispositivos = l; guardar('mf-aj', JSON.stringify(AJ)); }
+      toast('✅ Avisos al instante activados en este dispositivo', 3000); formPush();
+    }).catch(function (e) { if (b) b.disabled = false; toast('⚠ ' + (e.message || e), 7000); });
+  }
+  /** Una vez al día: si Firebase cambió el código de este dispositivo, se vuelve a registrar */
+  function refrescarTokenPush() {
+    if (!pushActivo() || Date.now() - Number(guardado('mf-push-t', '0')) < 86400000) return;
+    guardar('mf-push-t', String(Date.now()));
+    pedirTokenPush().then(function (tok) {
+      if (tok === guardado('mf-push-token', '')) return;
+      guardar('mf-push-token', tok);
+      return llamar('registrarDispositivo', [{ id: idDispositivo(), token: tok, nombre: nombreDispositivo(), sonido: miDispositivo().sonido !== false }]);
+    }).catch(function () { /* la próxima vez */ });
+  }
+  function miDispositivo() { return ((ajYa() && AJ.dispositivos) || []).filter(function (d) { return d.id === idDispositivo(); })[0] || {}; }
+  function desactivarPush(b) {
+    srv('quitarDispositivo', [idDispositivo()], function (l) {
+      guardar('mf-push', null); guardar('mf-push-token', null); if (ajYa()) { AJ.dispositivos = l; guardar('mf-aj', JSON.stringify(AJ)); }
+      try { if (window.firebase && window.firebase.messaging) window.firebase.messaging().deleteToken(); } catch (e) { }
+      toast('Avisos al instante apagados en este dispositivo', 3000); formPush();
+    }, b);
+  }
+  function quitarOtroDispositivo(id, b) { srv('quitarDispositivo', [id], function (l) { if (ajYa()) { AJ.dispositivos = l; guardar('mf-aj', JSON.stringify(AJ)); } formPush(); }, b); }
+  function sonidoPush(on) { srv('sonidoDispositivo', [idDispositivo(), !!on], function (l) { if (ajYa()) { AJ.dispositivos = l; guardar('mf-aj', JSON.stringify(AJ)); } toast(on ? '🔔 Con sonido' : '🔕 Silencioso: llega sin sonido', 2000); }); }
+  function probarPush(b) { srv('probarPush', [idDispositivo()], function () { toast('Listo: en unos segundos te tiene que llegar “Aviso de prueba ₡1.234”', 5000); }, b); }
+  function formPush() {
+    var act = pushActivo(), yo = miDispositivo(), lista = (ajYa() && AJ.dispositivos) || [];
+    var perm = pushSoportado() ? Notification.permission : 'no';
+    abrir('<h2>📲 Avisos al instante</h2><div class="suave">Cuando llega el correo del banco, el servidor te manda la compra a este dispositivo: te avisa en la barra y al abrir la app ya está, sin esperar.</div>' +
+      (act ? '<div class="caja" style="margin-top:12px"><div class="fila"><b>✅ Activados en este ' + esc(yo.nombre || nombreDispositivo()) + '</b></div>' +
+          '<div class="opcion" style="padding:6px 0"><span class="cuerpo"><span class="nombre" style="display:block">Con sonido</span><span class="det" style="display:block">Apagalo en la compu si no querés que suene en las dos</span></span>' + interruptor('push-son', yo.sonido !== false, 'App.sonidoPush(this.checked)', 'Con sonido') + '</div>' +
+          '<div class="dos"><button class="btn sec" onclick="App.probarPush(this)">Probar aviso</button><button class="btn sec" style="color:var(--rojo)" onclick="App.desactivarPush(this)">Apagar aquí</button></div></div>'
+        : perm === 'denied' ? '<div class="caja" style="margin-top:12px"><b>🔕 Este navegador tiene bloqueadas las notificaciones de la app.</b><div class="suave chico">Tocá el candado 🔒 de la barra de direcciones (o Ajustes del sitio en Chrome) → Notificaciones → Permitir, y volvé aquí.</div></div>'
+        : perm === 'no' ? '<div class="caja" style="margin-top:12px">Este navegador no permite avisos al instante.</div>'
+        : '<button class="btn" style="margin-top:12px;width:100%" onclick="App.activarPush(this)">Activar en este dispositivo</button><div class="suave chico" style="margin-top:6px">Te va a preguntar si permitís notificaciones: tocá Permitir.</div>') +
+      (lista.length ? '<h3 style="margin-top:16px">Dispositivos con avisos</h3><div class="caja sinpad">' + lista.map(function (d) {
+        var yoMismo = d.id === idDispositivo();
+        return '<div class="opcion"><span class="cuerpo"><span class="nombre" style="display:block">' + esc(d.nombre) + (yoMismo ? ' · este' : '') + '</span><span class="det" style="display:block">' + (d.sonido !== false ? 'con sonido' : 'silencioso') + ' · desde ' + fechaCorta(d.fecha) + '</span></span>' +
+          (yoMismo ? '' : '<button class="btn sec chico" onclick="App.quitarOtroDispositivo(\'' + esc(d.id) + '\',this)">Quitar</button>') + '</div>';
+      }).join('') + '</div>' : '') +
+      '<div class="acciones"><button class="btn sec" onclick="App.cerrar()">Cerrar</button></div>');
+  }
+  /** Une a los datos las compras que llegaron por aviso push (guardadas por sw.js) */
+  var uniendoPush = false;
+  function unirPushPendientes() {
+    if (uniendoPush || !D || !window.caches) return;
+    uniendoPush = true;
+    caches.open('mf-cfg').then(function (c) {
+      return c.match('./__push').then(function (r) { return r ? r.json() : []; }).then(function (lista) {
+        if (!lista || !lista.length) return;
+        var nuevas = unirMovsPush(lista);
+        return c.delete('./__push').then(function () { if (nuevas.length) avisoNuevas(nuevas); });
+      });
+    }).catch(function () { }).then(function () { uniendoPush = false; });
+  }
+  function unirMovsPush(lista) {
+    var nuevas = [];
+    lista.forEach(function (m) {
+      if (!m || !(m.fila > 0) || Date.now() - (m._llego || 0) > 3 * 86400000) return;
+      var ya = D.movimientos.some(function (x) { return (m.autorizacion && x.autorizacion === m.autorizacion && Math.abs(x.monto - m.monto) < 0.01) || (x.fila === m.fila && Math.abs(x.monto - m.monto) < 0.01 && x.comercio === m.comercio); });
+      if (ya) return;
+      var o = Object.assign({}, m); delete o._llego;
+      // si en este teléfono esa fila ya la usa otro movimiento (datos viejos), queda como "guardándose" hasta la próxima sincronización
+      if (D.movimientos.some(function (x) { return x.fila === o.fila; })) o.fila = -Date.now() - nuevas.length;
+      D.movimientos.push(o); nuevas.push(o);
+      if (o.fila > 0) NUEVAS[o.fila] = 1;
+    });
+    if (nuevas.length) {
+      nuevasHasta = Date.now() + 30 * 60000;
+      guardarCache(JSON.stringify(D));
+      if (escribiendo()) pintarPendiente = true; else pintar();
+    }
+    return nuevas;
+  }
+  // E) Varios dispositivos: con la app abierta al lado de otra ventana (compu), se pone al día al volver a la ventana y cada 2 min.
+  var ultimoRefresco = 0;
+  function refrescoLiviano() {
+    if (!D || sincAbierta || cola.length || document.hidden || escribiendo() || !conexion().url || $('bloqueo').classList.contains('ver') || navigator.onLine === false) return;
+    if ($('velo') && $('velo').classList.contains('abierto')) return;   // con una ventana abierta, después
+    if (Date.now() - ultimoRefresco < 60000) return;
+    ultimoRefresco = Date.now();
+    llamar('abrirApp', [marcaLocal()]).then(function (r) {
+      if (!r || r.bloqueado || cola.length) return;
+      if (r.sinCambios) { guardar('mf-cache-t', String(Date.now())); return; }
+      if (r.datos) aplicarDatos(r.datos);
+    }, function () { });
+  }
+  window.addEventListener('focus', function () { unirPushPendientes(); refrescoLiviano(); });
+  setInterval(refrescoLiviano, 120000);
   function sinConexionInicio(m) {
     $('cargando').style.display = 'none';
     $('conexion').innerHTML = '<div class="logo">' + LOGO + '</div><div style="text-align:center;max-width:360px"><b>No se pudo conectar</b><div class="suave" style="margin-top:8px">' + esc(m) + '</div></div>' +
@@ -5575,10 +5703,11 @@ var App = (function () {
     var cache = leerCache(), pinCache = guardado('mf-pinactivo', 'no') === 'si';
     var mostrado = false;
     if (pinCache && !token) { pinActivo = true; bloquear(); }
-    else if (cache) { D = cache; hoy = new Date(); $('cargando').style.display = 'none'; pintar(); mostrado = true; setTimeout(revisarCompartido, 300); }
+    else if (cache) { D = cache; hoy = new Date(); $('cargando').style.display = 'none'; pintar(); mostrado = true; setTimeout(revisarCompartido, 300); unirPushPendientes(); }
     // 2) por detrás: acceso + datos nuevos + correos del banco (v2.14: en paralelo, una llamada para los datos)
     if (pinCache && !token) { revLocal = Date.now(); llamarDirecto('revisarAlAbrir', []).then(function () {}, function () {}); }   // mientras escribís el PIN, Google ya revisa los correos
     sincronizarApertura(true, mostrado);
+    setTimeout(refrescarTokenPush, 5000);   // v2.22.0 (#78 A)
   }
   /** Servidor anterior a 2.14: acceso y después los datos. */
   function arranqueViejo(mostrado) {
@@ -5642,6 +5771,7 @@ var App = (function () {
       navigator.serviceWorker.register('sw.js');
       navigator.serviceWorker.addEventListener('message', function (ev) {
         if (ev.data && ev.data.tipo === 'actualizada') { toast('App actualizada a la versión ' + ev.data.version); setTimeout(function () { location.reload(); }, 1500); }
+        if (ev.data && ev.data.tipo === 'push-movs') unirPushPendientes();   // v2.22.0 (#78 A): llegó una compra con la app abierta
       });
     }
     var c = conexion();
@@ -5878,6 +6008,7 @@ var App = (function () {
     var horas = function (id, v, fn) { var h = '<select id="' + id + '" onchange="' + fn + '">'; for (var i = 0; i < 24; i++) h += '<option value="' + i + '"' + (Number(v) === i ? ' selected' : '') + '>' + (i === 0 ? '12 a.m.' : i < 12 ? i + ' a.m.' : i === 12 ? '12 p.m.' : (i - 12) + ' p.m.') + '</option>'; return h + '</select>'; };
     return grupo('av', '🔔', '#FF8A3D', 'Avisos', (tel ? 'En el teléfono' : 'Teléfono apagado') + ' · ' + (a.correo.activo ? 'correo ' + (a.correo.hora > 12 ? a.correo.hora - 12 + ' p.m.' : a.correo.hora + ' a.m.') : 'sin correo'),
       opcion('campana', 'Avisos en el teléfono', 'Chrome revisa sola 1 o 2 veces al día y te avisa en la barra', interruptor('av-tel', tel, 'App.avisosTelefono(this.checked)', 'Avisos en el teléfono')) +
+      (AJ && AJ.dispositivos !== undefined ? opcion('campana', 'Avisos al instante', (pushActivo() ? '✅ Activados en este dispositivo' : 'Apagados en este dispositivo') + ' · las compras del correo te llegan al momento', '<span class="flecha">›</span>', 'App.formPush()') : '') +   // v2.22.0 (#78 A)
       (AJ && AJ.servicios !== undefined ? opcion('calendario', 'Servicios por pagar', (function () { var c = svCfg(), n = c.lista.filter(function (x) { return x.activo !== false; }).length; return n + ' servicio' + (n === 1 ? '' : 's') + ' · aviso cada ' + c.cadaDias + ' día' + (c.cadaDias === 1 ? '' : 's') + ' · agregar y editar'; })(), '<span class="flecha">›</span>', 'App.formServicios()') : '') +   // v2.21.0 (#73)
       TIPOS_AVISO.map(function (t) {
         if (t[0] === 'tarjeta') t = t.slice(0, 3).concat([textoDiasPago(a.diasPago) + ', con el monto · el correo trae la semana']);
@@ -7616,7 +7747,7 @@ var App = (function () {
       encolar('marcarMovimiento', [fila, 'Desde', 'Fuera de la app', { monto: m.monto }], 'De dónde vino: otra cuenta fuera de la app');
       OP = null; hecho('✅ Listo: suma en la cuenta sin restar de ninguna otra.');
     } else {
-      var nm = { fila: fila, control: { monto: m.monto }, fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: 'Ingreso', comercio: /^entr[oó] a/i.test(m.comercio || '') ? 'Me pagaron (' + (m.cuenta || 'cuenta') + ')' : m.comercio,
+      var nm = { fila: fila, control: ctlMov(m), fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: 'Ingreso', comercio: /^entr[oó] a/i.test(m.comercio || '') ? 'Me pagaron (' + (m.cuenta || 'cuenta') + ')' : m.comercio,
         lugar: m.lugar, cuenta: m.cuenta, categoria: m.categoria, sobre: '', nota: m.nota, origen: m.origen, autorizacion: m.autorizacion };
       encolar('guardarMovimiento', [nm], 'Ingreso: ' + (nm.comercio || 'me pagaron') + ' · ' + txt(m.monto, m.moneda));
       OP = null; cerrar(); pintar(); toast('💰 Es ingreso. Ahora repartilo en sobres.', 3500);
@@ -7869,7 +8000,7 @@ var App = (function () {
   function rvOrigen(fila, op, cuenta) { OP = { fila: fila, op: op, cuenta: cuenta || '', sobre: '' }; marcarVistos([movPorFila(fila)].filter(Boolean)); guardarOrigenPlata(fila); }
   function rvCategoria(fila, cat, seguir) {
     var m = movPorFila(fila); if (!m) return;
-    var nm = { fila: fila, control: { monto: m.monto }, fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: m.tipo, comercio: m.comercio, lugar: m.lugar, cuenta: m.cuenta,
+    var nm = { fila: fila, control: ctlMov(m), fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: m.tipo, comercio: m.comercio, lugar: m.lugar, cuenta: m.cuenta,
       categoria: cat, sobre: m.sobre, nota: m.nota, origen: m.origen, autorizacion: m.autorizacion, recordarRegla: !!m.comercio };
     encolar('guardarMovimiento', [nm], 'Categoría ' + cat + ' · ' + (m.comercio || m.tipo));
     if (!seguir) marcarVistos([m]); pintar(); toast('✓ ' + cat + (m.comercio ? ' · la próxima vez se pone sola' : ''), 2500);
@@ -8034,7 +8165,7 @@ var App = (function () {
     var nuevo = C.leerNumero(val('cf-monto')); if (!(nuevo > 0)) return toast('Escribí el monto.');
     var nota = String(m.nota || '').replace(/monto estimado/i, 'monto confirmado').replace(/IVA estimado \(13%\) · se confirma cuando el banco lo aplique/i, 'IVA confirmado').replace(/IVA estimado/i, 'IVA confirmado');
     var viejo = m.monto;
-    encolar('guardarMovimiento', [{ fila: fila, control: { monto: viejo }, fecha: m.fecha, monto: nuevo, moneda: m.moneda, tipo: m.tipo, comercio: m.comercio, lugar: m.lugar, cuenta: m.cuenta,
+    encolar('guardarMovimiento', [{ fila: fila, control: { monto: viejo, fecha: m.fecha, comercio: m.comercio || '' }, fecha: m.fecha, monto: nuevo, moneda: m.moneda, tipo: m.tipo, comercio: m.comercio, lugar: m.lugar, cuenta: m.cuenta,
       categoria: m.categoria, sobre: m.sobre, nota: nota, origen: m.origen, autorizacion: m.autorizacion, recordarRegla: false }], 'Confirmar ' + (m.comercio || '') + ' · ' + txt(nuevo, m.moneda));
     // el sobre: si estaba asignado completo a un solo sobre, se reasigna con el monto real
     if (!sinServidorSobres() && Math.abs(nuevo - viejo) > 0.004) {
@@ -8058,7 +8189,7 @@ var App = (function () {
   function rvDireccion(fila, entra) {
     var m = movPorFila(fila); if (!m) return;
     var base = String(m.comercio || 'Transferencia').replace(/^\s*(entr[oó]|sali[oó])\s*:?\s*/i, '');
-    encolar('guardarMovimiento', [{ fila: fila, control: { monto: m.monto }, fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: m.tipo, comercio: (entra ? 'Entró: ' : 'Salió: ') + base, lugar: m.lugar, cuenta: m.cuenta,
+    encolar('guardarMovimiento', [{ fila: fila, control: ctlMov(m), fecha: m.fecha, monto: m.monto, moneda: m.moneda, tipo: m.tipo, comercio: (entra ? 'Entró: ' : 'Salió: ') + base, lugar: m.lugar, cuenta: m.cuenta,
       categoria: m.categoria, sobre: m.sobre, nota: m.nota, origen: m.origen, autorizacion: m.autorizacion, recordarRegla: false }], (entra ? 'Entró: ' : 'Salió: ') + base);
     marcarVistos([m]); pintar();
   }
@@ -8452,7 +8583,7 @@ var App = (function () {
     recargar: function () { cargar(function () { toast('Datos actualizados'); }); },
     conectar: conectar, cambiarConexion: cambiarConexion,
     salarioLlego: salarioLlego, formSalarioOtro: formSalarioOtro, salarioManana: salarioManana, formSalario: formSalario, salPrev: salPrev, guardarSalario: guardarSalario, repCero: repCero,
-    rvAjena: rvAjena, formCategorias: formCategorias, catBuscar: catBuscar, categoriaNueva: categoriaNueva, formCategoria: formCategoria, categoriaRenombrar: categoriaRenombrar, categoriaQuitar: categoriaQuitar, formReglas: formReglas, reglaBuscar: reglaBuscar, formRegla: formRegla, guardarRegla: guardarRegla, borrarRegla: borrarRegla, formEditarTC: formEditarTC, etAviso: etAviso, guardarEditarTC: guardarEditarTC, quitarTC: quitarTC, familiaActiva: familiaActiva, ajenaIgnorar: ajenaIgnorar, formAjenaEditar: formAjenaEditar, guardarAjenaEditar: guardarAjenaEditar, presuModo: presuModo, verPresuCat: verPresuCat, guardarPresuCat: guardarPresuCat, formPresupuesto: formPresupuesto, presuSuma: presuSuma, presuPromedios: presuPromedios, guardarPresupuesto: guardarPresupuesto, cierrePresupuesto: cierrePresupuesto, presuSubir: presuSubir, repBorrar: repBorrar, repNo: repNo, formCuentasLista: formCuentasLista, ctaActiva: ctaActiva, rvInactiva: rvInactiva, formRetiroQuitar: formRetiroQuitar, retiroQuitar: retiroQuitar, retiroBorrar: retiroBorrar, formFamilia: formFamilia, formFamiliaTarjeta: formFamiliaTarjeta, guardarFamiliaTarjeta: guardarFamiliaTarjeta, familiaAgregar: familiaAgregar, familiaQuitar: familiaQuitar, tabLista: tabLista, vistaEncargos: vistaEncargos, marcarEnc: marcarEnc, formPagadoEnc: formPagadoEnc, peMedio: peMedio, guardarPagadoEnc: guardarPagadoEnc, formEncargo: formEncargo, feDe: feDe, feSec: feSec, feAuto: feAuto, guardarEncargo: guardarEncargo, fotoEncargo: fotoEncargo, formEncargante: formEncargante, guardarEncargante: guardarEncargante, quitarEncargante: quitarEncargante, cuentasEncargos: cuentasEncargos, mandarCuentaEnc: mandarCuentaEnc, estadoEnc: estadoEnc, pasarMeDeben: pasarMeDeben, baseSeccion: baseSeccion, vistaLista: vistaLista, formPagado: formPagado, guardarPagado: guardarPagado, fiSel: fiSel, fiAuto: fiAuto, bandejaLimpia: bandejaLimpia, svPague: svPague, svAnotar: svAnotar, svSoloMarcar: svSoloMarcar, svDesmarcar: svDesmarcar, formServicios: formServicios, formServicio: formServicio, svActivo: svActivo, svCada: svCada, svIco: svIco, svGuardarUno: svGuardarUno, svQuitar: svQuitar, formMinutosCorreos: formMinutosCorreos, minutosCorreos: minutosCorreos, vjSumaPres: vjSumaPres, vjRepartir: vjRepartir, vjFiltro: vjFiltro, vjSumarAntes: vjSumarAntes, vjNoSugerir: vjNoSugerir, vjDupBorrar: vjDupBorrar, vjDupNo: vjDupNo, formCompraManual: formCompraManual, cmCat: cmCat, guardarCompraManual: guardarCompraManual, formRetiroViaje: formRetiroViaje, vjUsarRetiro: vjUsarRetiro, guardarRetiroViaje: guardarRetiroViaje, resumenViaje: resumenViaje, compartirViaje: compartirViaje, pdfViaje: pdfViaje, vjSumar: vjSumar, vjSacar: vjSacar, calcMostrar: calcMostrar, cerrarCalc: cerrarCalc, alternarCalc: alternarCalc, calcTecla: calcTecla, calcUsar: calcUsar, calcCopiar: calcCopiar, calcHist: calcHist, calcUsarHist: calcUsarHist, formIgualar: formIgualar, igCalc: igCalc, igModo: igModo, guardarIgualar: guardarIgualar, formIgualarTodos: formIgualarTodos, igTodosModo: igTodosModo, igTodosCalc: igTodosCalc, guardarIgualarTodos: guardarIgualarTodos, plModo: plModo, plMonto: plMonto, plMoneda: plMoneda, plPaso: plPaso, plSobre: plSobre, plSobreMonto: plSobreMonto, plOrigen: plOrigen, plCopiar: plCopiar, plSacar: plSacar, plSinCorreo: plSinCorreo, rvSacadas: rvSacadas, rvSacadasNo: rvSacadasNo, formAjenas: formAjenas, ajenaAgregar: ajenaAgregar, ajenaNombre: ajenaNombre, ajenaQuitar: ajenaQuitar, avisoTipo: avisoTipo, avisoDiasPago: avisoDiasPago, avisoSilencio: avisoSilencio, avisoCorreo: avisoCorreo, avisoCorreoHora: avisoCorreoHora, avisosTelefono: avisosTelefono, probarAviso: probarAviso,
+    rvAjena: rvAjena, formCategorias: formCategorias, catBuscar: catBuscar, categoriaNueva: categoriaNueva, formCategoria: formCategoria, categoriaRenombrar: categoriaRenombrar, categoriaQuitar: categoriaQuitar, formReglas: formReglas, reglaBuscar: reglaBuscar, formRegla: formRegla, guardarRegla: guardarRegla, borrarRegla: borrarRegla, formEditarTC: formEditarTC, etAviso: etAviso, guardarEditarTC: guardarEditarTC, quitarTC: quitarTC, familiaActiva: familiaActiva, ajenaIgnorar: ajenaIgnorar, formAjenaEditar: formAjenaEditar, guardarAjenaEditar: guardarAjenaEditar, presuModo: presuModo, verPresuCat: verPresuCat, guardarPresuCat: guardarPresuCat, formPresupuesto: formPresupuesto, presuSuma: presuSuma, presuPromedios: presuPromedios, guardarPresupuesto: guardarPresupuesto, cierrePresupuesto: cierrePresupuesto, presuSubir: presuSubir, repBorrar: repBorrar, repNo: repNo, formCuentasLista: formCuentasLista, ctaActiva: ctaActiva, rvInactiva: rvInactiva, formRetiroQuitar: formRetiroQuitar, retiroQuitar: retiroQuitar, retiroBorrar: retiroBorrar, formFamilia: formFamilia, formFamiliaTarjeta: formFamiliaTarjeta, guardarFamiliaTarjeta: guardarFamiliaTarjeta, familiaAgregar: familiaAgregar, familiaQuitar: familiaQuitar, tabLista: tabLista, vistaEncargos: vistaEncargos, marcarEnc: marcarEnc, formPagadoEnc: formPagadoEnc, peMedio: peMedio, guardarPagadoEnc: guardarPagadoEnc, formEncargo: formEncargo, feDe: feDe, feSec: feSec, feAuto: feAuto, guardarEncargo: guardarEncargo, fotoEncargo: fotoEncargo, formEncargante: formEncargante, guardarEncargante: guardarEncargante, quitarEncargante: quitarEncargante, cuentasEncargos: cuentasEncargos, mandarCuentaEnc: mandarCuentaEnc, estadoEnc: estadoEnc, pasarMeDeben: pasarMeDeben, baseSeccion: baseSeccion, vistaLista: vistaLista, formPagado: formPagado, guardarPagado: guardarPagado, fiSel: fiSel, fiAuto: fiAuto, bandejaLimpia: bandejaLimpia, formPush: formPush, activarPush: activarPush, desactivarPush: desactivarPush, quitarOtroDispositivo: quitarOtroDispositivo, sonidoPush: sonidoPush, probarPush: probarPush, svPague: svPague, svAnotar: svAnotar, svSoloMarcar: svSoloMarcar, svDesmarcar: svDesmarcar, formServicios: formServicios, formServicio: formServicio, svActivo: svActivo, svCada: svCada, svIco: svIco, svGuardarUno: svGuardarUno, svQuitar: svQuitar, formMinutosCorreos: formMinutosCorreos, minutosCorreos: minutosCorreos, vjSumaPres: vjSumaPres, vjRepartir: vjRepartir, vjFiltro: vjFiltro, vjSumarAntes: vjSumarAntes, vjNoSugerir: vjNoSugerir, vjDupBorrar: vjDupBorrar, vjDupNo: vjDupNo, formCompraManual: formCompraManual, cmCat: cmCat, guardarCompraManual: guardarCompraManual, formRetiroViaje: formRetiroViaje, vjUsarRetiro: vjUsarRetiro, guardarRetiroViaje: guardarRetiroViaje, resumenViaje: resumenViaje, compartirViaje: compartirViaje, pdfViaje: pdfViaje, vjSumar: vjSumar, vjSacar: vjSacar, calcMostrar: calcMostrar, cerrarCalc: cerrarCalc, alternarCalc: alternarCalc, calcTecla: calcTecla, calcUsar: calcUsar, calcCopiar: calcCopiar, calcHist: calcHist, calcUsarHist: calcUsarHist, formIgualar: formIgualar, igCalc: igCalc, igModo: igModo, guardarIgualar: guardarIgualar, formIgualarTodos: formIgualarTodos, igTodosModo: igTodosModo, igTodosCalc: igTodosCalc, guardarIgualarTodos: guardarIgualarTodos, plModo: plModo, plMonto: plMonto, plMoneda: plMoneda, plPaso: plPaso, plSobre: plSobre, plSobreMonto: plSobreMonto, plOrigen: plOrigen, plCopiar: plCopiar, plSacar: plSacar, plSinCorreo: plSinCorreo, rvSacadas: rvSacadas, rvSacadasNo: rvSacadasNo, formAjenas: formAjenas, ajenaAgregar: ajenaAgregar, ajenaNombre: ajenaNombre, ajenaQuitar: ajenaQuitar, avisoTipo: avisoTipo, avisoDiasPago: avisoDiasPago, avisoSilencio: avisoSilencio, avisoCorreo: avisoCorreo, avisoCorreoHora: avisoCorreoHora, avisosTelefono: avisosTelefono, probarAviso: probarAviso,
     formActualizar: formActualizar, copiarCodigo: copiarCodigo, volverAnterior: volverAnterior, actualizarApp: actualizarApp,
     formNuevaLista: formNuevaLista, nlIcono: nlIcono, crearListaNueva: crearListaNueva, crearConBase: crearConBase, abrirLista: abrirLista, modoLista: modoLista, marcarItem: marcarItem,
     agregarItem: agregarItem, cantItem: cantItem, formItem: formItem, guardarItem: guardarItem, quitarItem: quitarItem, fotoItem: fotoItem, quitarFotoItem: quitarFotoItem, verItem: verItem,

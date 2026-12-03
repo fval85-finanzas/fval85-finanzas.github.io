@@ -937,15 +937,7 @@ function obtenerDatos_() {
   });
 
   var mov = leerTabla_('Movimientos', 'Fecha').filas;
-  var movimientos = mov.slice(-3000).map(function (r) {
-    return {
-      fila: r._fila, fecha: iso_(r['Fecha']), comercio: texto_(r['Comercio / descripción']), lugar: texto_(r['Lugar']),
-      monto: num_(r['Monto']) || 0, moneda: texto_(r['Moneda']) || 'CRC', tipo: texto_(r['Tipo']) || 'Gasto',
-      cuenta: texto_(r['Cuenta / tarjeta']), categoria: texto_(r['Categoría']), sobre: texto_(r['Sobre']),
-      origen: texto_(r['Origen']), autorizacion: texto_(r['Autorización']), nota: texto_(r['Nota']),
-      subcuenta: texto_(r['Subcuenta']), viaje: texto_(r['Viaje']), para: texto_(r['Para otra persona']), cobro: texto_(r['Cobro']), desde: texto_(r['Desde'])
-    };
-  });
+  var movimientos = mov.slice(-3000).map(movObjeto_);
 
   // las preparaciones de versiones anteriores solo corren hasta que quedan hechas (una lectura de propiedades)
   if (PropertiesService.getScriptProperties().getProperty('V17_LISTO') !== 'si') { prepararSobresV16_(); prepararV161_(); prepararV17_(); }
@@ -1099,13 +1091,30 @@ function fechaSobresDeMov_(fila, fecha) {
 }
 
 /** Evita editar/borrar la fila equivocada si la hoja cambió mientras la app estaba abierta. */
+/** Una fila de Movimientos como la ve la app (también la usa el aviso push, v2.22.0) */
+function movObjeto_(r) {
+  return {
+    fila: r._fila, fecha: iso_(r['Fecha']), comercio: texto_(r['Comercio / descripción']), lugar: texto_(r['Lugar']),
+    monto: num_(r['Monto']) || 0, moneda: texto_(r['Moneda']) || 'CRC', tipo: texto_(r['Tipo']) || 'Gasto',
+    cuenta: texto_(r['Cuenta / tarjeta']), categoria: texto_(r['Categoría']), sobre: texto_(r['Sobre']),
+    origen: texto_(r['Origen']), autorizacion: texto_(r['Autorización']), nota: texto_(r['Nota']),
+    subcuenta: texto_(r['Subcuenta']), viaje: texto_(r['Viaje']), para: texto_(r['Para otra persona']), cobro: texto_(r['Cobro']), desde: texto_(r['Desde'])
+  };
+}
+
 function verificarFila_(h, fila, cols, control) {
   if (!control) return;
   var v = h.getRange(fila, 1, 1, h.getLastColumn()).getValues()[0];
-  var monto = num_(v[cols['Monto'] - 1]);
-  if (Math.abs((monto || 0) - Number(control.monto)) > 0.001) {
-    throw new Error('La hoja cambió desde que abriste la app. Tocá Configuración → Recargar datos e intentá de nuevo.');
+  var monto = num_(v[cols['Monto'] - 1]), mal = Math.abs((monto || 0) - Number(control.monto)) > 0.001;
+  // v2.22.0 (#78 E): con varios dispositivos, además del monto se revisan la fecha (al minuto) y el comercio si vienen
+  if (!mal && control.fecha && cols['Fecha']) {
+    var f = v[cols['Fecha'] - 1], a = f instanceof Date ? f : new Date(f), b = new Date(control.fecha);
+    if (!isNaN(a.getTime()) && !isNaN(b.getTime()) && Math.floor(a.getTime() / 60000) !== Math.floor(b.getTime() / 60000)) mal = true;
   }
+  if (!mal && control.comercio !== undefined && cols['Comercio / descripción']) {
+    if (texto_(v[cols['Comercio / descripción'] - 1]).toLowerCase() !== texto_(control.comercio).toLowerCase()) mal = true;
+  }
+  if (mal) throw new Error('La hoja cambió desde que abriste la app. Tocá Configuración → Recargar datos e intentá de nuevo.');
 }
 
 function eliminarMovimiento_(fila, control) {
@@ -1965,6 +1974,7 @@ function revisarAlAbrir_(forzar) {
     if (r.compras + r.pagos > 0) { try { tareasDespuesDeLeer_(); } catch (e) { console.log('Después de leer: ' + e); } }
     p.setProperty('ULTIMA_REVISION', String(inicio - 10 * 60 * 1000));
     if (r.compras + r.pagos + r.revisar > 0) marcarCambio_();
+    try { enviarPushCompras_(r.nuevos); } catch (e) { console.log('Aviso push: ' + e); }   // v2.22.0 (#78 A): a los otros dispositivos
     return { compras: r.compras, pagos: r.pagos, revisar: r.revisar, marca: marcaDatos_() };
   } finally { lock.releaseLock(); }
 }
@@ -2244,7 +2254,7 @@ function textoAdjuntos_(msg) {
  */
 function leerCorreos_(guardar) {
   var desde = desdeCuando_();
-  var resumen = { compras: 0, pagos: 0, duplicados: 0, revisar: 0, detalle: [] };
+  var resumen = { compras: 0, pagos: 0, duplicados: 0, revisar: 0, detalle: [], nuevos: [] };
 
   var mov = leerTabla_('Movimientos', 'Fecha');
   var autorizaciones = {};
@@ -2333,6 +2343,7 @@ function leerCorreos_(guardar) {
       var n = primeraFilaVacia_(mov.hoja, mov.filaEnc, mov.cols['Fecha']);
       try { if (mov.cols['Autorización']) mov.hoja.getRange(n, mov.cols['Autorización']).setNumberFormat('@'); } catch (e) { /* v2.19.2 (#75): que la hoja no le quite los ceros */ }
       escribirFila_(mov.hoja, n, mov.cols, fila);
+      try { resumen.nuevos.push(movObjeto_(Object.assign({ _fila: n }, fila))); } catch (e) { /* v2.22.0: para el aviso push */ }
     }
   }
   var hilosOk = {}, hilosMal = {};
@@ -2487,6 +2498,7 @@ function procesarCorreos() {
     // avisos de viaje y columnas de Sobres: solo si entró algo nuevo (así el botón "Correos" responde rápido)
     if (r.compras + r.pagos > 0) { try { tareasDespuesDeLeer_(); } catch (e) { console.log('Después de leer: ' + e); } }
     if (r.compras + r.pagos + r.revisar + (r.unidas || 0) > 0) marcarCambio_();   // v2.14 · v2.17: también si se unió una manual
+    try { enviarPushCompras_(r.nuevos); } catch (e) { console.log('Aviso push: ' + e); }   // v2.22.0 (#78 A)
     PropertiesService.getScriptProperties().setProperty('REVISION_APP', String(inicio));
     // La próxima vez revisa desde 10 min antes (por si un correo llegó tarde; no se duplica)
     PropertiesService.getScriptProperties().setProperty('ULTIMA_REVISION', String(inicio - 10 * 60 * 1000));
@@ -2665,7 +2677,7 @@ function buscarIVAEstimado_(mov, fila, unidas) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.21.0';
+var VERSION_APP = '2.22.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -2718,6 +2730,10 @@ var API = {
   guardarRecordatorios: function (activo) { return guardarRecordatorios_(activo); },
   fijarMinutosCorreos: function (n) { return fijarMinutosCorreos_(n); },   // v2.20.0 (#76)
   guardarServicios: function (cfg) { return guardarServicios_(cfg); },   // v2.21.0 (#73)
+  registrarDispositivo: function (d) { return registrarDispositivo_(d); },   // v2.22.0 (#78 A)
+  quitarDispositivo: function (id) { return quitarDispositivo_(id); },
+  sonidoDispositivo: function (id, on) { return sonidoDispositivo_(id, on); },
+  probarPush: function (id) { return probarPush_(id); },
   probarRecordatorio: function () { return enviarRecordatorios_(true); },
   // v2.5
   guardarPreferencias: function (p) { return guardarPreferencias_(p); },
@@ -2917,6 +2933,7 @@ function obtenerAjustes_() {
     ultimaRevision: p.getProperty('ULTIMA_REVISION'),
     minutosCorreos: minutosCorreos_(),   // v2.20.0 (#76)
     servicios: servicios_(),   // v2.21.0 (#73)
+    dispositivos: dispositivosPublico_(),   // v2.22.0 (#78 A)
     urlHoja: libro.getUrl(),
     nombreHoja: libro.getName(),
     bancos: bancosActivos_().map(function (b) { return b.nombre; }),
@@ -3609,6 +3626,59 @@ function apiCasa_(token, accion, args) {
     return true;
   }
   throw new Error('Acción no permitida.');
+}
+
+// =====================================================================
+// v2.22.0 (#78 A) · AVISOS PUSH (Firebase Cloud Messaging, proyecto Google Cloud "Mis Finanzas")
+// Cada teléfono o compu que activa los avisos registra su código (token). Cuando el servidor lee un correo del banco,
+// manda la compra a todos: el teléfono la guarda y muestra la notificación; al abrir la app ya está.
+// =====================================================================
+var FCM_PROYECTO = 'mis-finanzas-516512';
+function dispositivos_() { try { return JSON.parse(props_().getProperty('DISPOSITIVOS') || '[]'); } catch (e) { return []; } }
+function guardarDispositivos_(l) { props_().setProperty('DISPOSITIVOS', JSON.stringify(l.slice(-10))); }
+function dispositivosPublico_() { return dispositivos_().map(function (d) { return { id: d.id, nombre: d.nombre, sonido: d.sonido !== false, fecha: d.fecha }; }); }
+function registrarDispositivo_(d) {
+  if (!d || !d.token || !d.id) throw new Error('Falta el código del dispositivo.');
+  var l = dispositivos_().filter(function (x) { return x.token !== d.token && x.id !== d.id; });
+  l.push({ id: String(d.id).slice(0, 40), token: String(d.token), nombre: String(d.nombre || 'Dispositivo').slice(0, 40), sonido: d.sonido !== false, fecha: new Date().toISOString() });
+  guardarDispositivos_(l);
+  return dispositivosPublico_();
+}
+function quitarDispositivo_(id) { guardarDispositivos_(dispositivos_().filter(function (x) { return x.id !== id; })); return dispositivosPublico_(); }
+function sonidoDispositivo_(id, on) { var l = dispositivos_(); l.forEach(function (x) { if (x.id === id) x.sonido = !!on; }); guardarDispositivos_(l); return dispositivosPublico_(); }
+function textoMovPush_(m) {
+  var sim = m.moneda === 'USD' ? '$' : '₡', n = Number(m.monto) || 0;
+  var monto = sim + n.toLocaleString('es-CR', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
+  var ico = m.tipo === 'Ingreso' ? '💰' : m.tipo === 'Pago de tarjeta' ? '💳' : /transfer/i.test(m.tipo) ? '🔁' : '🛒';
+  return { titulo: ico + ' ' + (m.comercio || m.tipo) + ' ' + monto, det: [m.cuenta, m.categoria].filter(Boolean).join(' · ') };
+}
+/** Manda a cada dispositivo los movimientos nuevos que entraron por correo. Devuelve cuántos avisos salieron. */
+function enviarPushCompras_(movs, soloId) {
+  if (!movs || !movs.length) return 0;
+  var ds = dispositivos_().filter(function (d) { return !soloId || d.id === soloId; }); if (!ds.length) return 0;
+  var lista = movs.slice(0, 6).map(function (m) { var o = {}; Object.keys(m).forEach(function (k) { if (m[k] !== '' && m[k] !== null && m[k] !== undefined) o[k] = m[k]; }); return o; });
+  var t1 = textoMovPush_(movs[0]);
+  var titulo = movs.length === 1 ? t1.titulo : '🛒 ' + movs.length + ' movimientos nuevos del banco';
+  var cuerpo = movs.length === 1 ? t1.det : movs.slice(0, 3).map(function (m) { return textoMovPush_(m).titulo.replace(/^\S+ /, ''); }).join(' · ') + (movs.length > 3 ? ' · y ' + (movs.length - 3) + ' más' : '');
+  var token = ScriptApp.getOAuthToken(), malos = [], enviados = 0;
+  ds.forEach(function (d) {
+    var msg = { message: { token: d.token, data: { tipo: 'movs', titulo: titulo, cuerpo: cuerpo, sonido: d.sonido === false ? '0' : '1', movs: JSON.stringify(lista) },
+      webpush: { headers: { Urgency: 'high', TTL: '86400' } } } };
+    var resp = UrlFetchApp.fetch('https://fcm.googleapis.com/v1/projects/' + FCM_PROYECTO + '/messages:send', {
+      method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true, payload: JSON.stringify(msg) });
+    var c = resp.getResponseCode(), txt = resp.getContentText();
+    if (c === 200) enviados++;
+    else if (c === 404 || /UNREGISTERED|registration-token-not-registered/i.test(txt)) malos.push(d.token);
+    else console.log('Aviso push ' + c + ' (' + d.nombre + '): ' + txt.slice(0, 300));
+  });
+  if (malos.length) guardarDispositivos_(dispositivos_().filter(function (x) { return malos.indexOf(x.token) < 0; }));
+  return enviados;
+}
+/** Botón "Probar aviso" de Ajustes: manda un movimiento de ejemplo (no se guarda en ninguna parte) */
+function probarPush_(id) {
+  var n = enviarPushCompras_([{ fila: 0, prueba: true, fecha: new Date().toISOString(), comercio: 'Aviso de prueba', monto: 1234, moneda: 'CRC', tipo: 'Gasto', cuenta: 'Mis Finanzas', categoria: 'funciona ✓' }], id);
+  if (!n) throw new Error('No se pudo mandar el aviso. Revisá que este dispositivo tenga los avisos activados (o volvé a activarlos).');
+  return { enviados: n };
 }
 
 

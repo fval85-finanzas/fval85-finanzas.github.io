@@ -1,8 +1,8 @@
 {
- "web": "2.21.0",
- "servidor": "2.21.0",
- "sha256": "5f952592e0903f4a28ac3d40d749b4b493cbaca547e7171e08f4eaf73cd8a87a",
- "novedades": "🧾 Recordatorios de servicios por pagar (teléfonos, luz, agua…): tarjeta en Inicio, aviso cada 2 días y en el correo de la mañana; se editan en Ajustes → Avisos → Servicios por pagar",
+ "web": "2.22.0",
+ "servidor": "2.22.0",
+ "sha256": "0c42c95b8e9dc486fd80b861264a83e83f65c95fa90c9d24854c95b7cf54361a",
+ "novedades": "📲 Avisos al instante: las compras del correo del banco te llegan al teléfono en el momento y al abrir la app ya están · 💻 Varios dispositivos: la app se pone al día sola al volver a la ventana y cada 2 minutos. ⚠ Después de actualizar, volvé a correr autorizarActualizaciones en Apps Script (permiso nuevo para mandar avisos).",
  "manifiesto": {
   "timeZone": "America/Costa_Rica",
   "dependencies": {},
@@ -16,7 +16,8 @@
    "https://www.googleapis.com/auth/script.scriptapp",
    "https://www.googleapis.com/auth/userinfo.email",
    "https://www.googleapis.com/auth/script.projects",
-   "https://www.googleapis.com/auth/script.deployments"
+   "https://www.googleapis.com/auth/script.deployments",
+   "https://www.googleapis.com/auth/firebase.messaging"
   ],
   "webapp": {
    "executeAs": "USER_DEPLOYING",

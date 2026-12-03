@@ -1,6 +1,6 @@
 // Service worker: guarda la app para que abra rápido y avisa cuando hay una versión nueva.
 // Al publicar cambios, subí el número de VERSION (y el de VERSION_WEB en js/app.js).
-const VERSION = '2.21.0';
+const VERSION = '2.22.0';
 const CACHE = 'misfinanzas-' + VERSION;
 const ARCHIVOS = [
   './', './index.html', './manifest.webmanifest', './css/estilos.css', './js/calculos.js', './js/tiendas.js', './js/pdf.js', './js/app.js', './js/lector.js', './js/ocr-worker.js', './js/vendor/pdf-lib.min.js',
@@ -155,6 +155,32 @@ async function revisarAvisos() {
   await guardarCfg('./__ultimo', Object.assign({}, ult.dia === nuevo.dia ? ult : {}, nuevo));
 }
 self.addEventListener('periodicsync', (e) => { if (e.tag === 'mf-avisos') e.waitUntil(revisarAvisos()); });
+
+// ---------------------------------------------------------------- v2.22.0 (#78 A): avisos push al instante
+// El servidor, al leer un correo del banco, manda la compra por Firebase Cloud Messaging. Aquí se guarda
+// (caché "mf-cfg" → ./__push) para que al abrir la app ya esté, se le pasa a la app si está abierta y se muestra el aviso.
+self.addEventListener('push', (e) => {
+  e.waitUntil((async () => {
+    let d = {};
+    try { const j = e.data ? e.data.json() : {}; d = j.data || j || {}; } catch (x) { d = {}; }
+    let movs = [];
+    try { movs = JSON.parse(d.movs || '[]'); } catch (x) { movs = []; }
+    const reales = movs.filter((m) => m && !m.prueba && m.fila > 0);
+    if (reales.length) {
+      const prev = (await leerCfg('./__push')) || [], mapa = {};
+      prev.concat(reales.map((m) => Object.assign({ _llego: Date.now() }, m))).forEach((m) => { mapa[m.fila + '|' + (m.autorizacion || '') + '|' + m.monto] = m; });
+      await guardarCfg('./__push', Object.values(mapa).slice(-60));
+    }
+    const ws = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    ws.forEach((w) => w.postMessage({ tipo: 'push-movs', movs: reales }));
+    const cfg = (await leerCfg()) || {};
+    const silencio = d.sonido === '0' || enSilencio(cfg.silencio);
+    await self.registration.showNotification(d.titulo || 'Mis Finanzas', {
+      body: d.cuerpo || '', tag: 'mf-movs', renotify: !silencio, silent: silencio,
+      icon: 'icons/icono-192.png', badge: 'icons/icono-192.png', data: { url: './?ir=movimientos' }
+    });
+  })());
+});
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const url = new URL((e.notification.data && e.notification.data.url) || './', self.registration.scope).href;
