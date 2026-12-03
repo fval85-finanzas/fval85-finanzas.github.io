@@ -919,7 +919,46 @@ function cambiarClaveApp() {
 // ---------------------------------------------------------------------
 // LECTURA: todo lo que la app necesita, en una sola llamada
 // ---------------------------------------------------------------------
-function obtenerDatos_() {
+// v2.23.0 (#78 B): DATOS LISTOS. Armar los datos lee toda la hoja (varios segundos). Se guardan armados en la caché del
+// servidor (en pedazos, 6 h) con su marca: mientras nada cambie, abrir la app los recibe al instante. Cada cambio mueve la
+// marca; el siguiente que pide los datos los vuelve a armar, y después de leer correos se dejan armados de una vez.
+// La fecha "hoy" y los ajustes (PIN, servicios, dispositivos…) se ponen frescos en cada entrega.
+var DATOS_TROZO_ = 30000;   // caracteres (hasta 3 bytes c/u: queda bajo el límite de 100 KB por pedazo)
+function datosRapidos_() {
+  var marca = marcaDatos_(), c = null;
+  try { c = CacheService.getScriptCache(); } catch (e) { c = null; }
+  if (c) {
+    try {
+      var meta = JSON.parse(c.get('DATOS_META') || 'null');
+      if (meta && meta.marca === marca && meta.n > 0) {
+        var claves = []; for (var i = 0; i < meta.n; i++) claves.push('DATOS_' + i);
+        var trozos = c.getAll(claves), s = '';
+        for (i = 0; i < meta.n; i++) { if (trozos['DATOS_' + i] == null) { s = null; break; } s += trozos['DATOS_' + i]; }
+        if (s && s.length === meta.largo) return frescoDatos_(s);
+      }
+    } catch (e) { console.log('Caché de datos: ' + e); }
+  }
+  var json = obtenerDatos_(true);
+  if (c) guardarDatosCache_(c, json, marca);
+  return frescoDatos_(json);
+}
+function guardarDatosCache_(c, json, marca) {
+  try {
+    var n = Math.ceil(json.length / DATOS_TROZO_); if (!n || n > 200) return;
+    var o = {}; for (var i = 0; i < n; i++) o['DATOS_' + i] = json.substr(i * DATOS_TROZO_, DATOS_TROZO_);
+    c.putAll(o, 21600);
+    c.put('DATOS_META', JSON.stringify({ marca: marca, n: n, largo: json.length }), 21600);
+  } catch (e) { console.log('Guardar caché de datos: ' + e); }
+}
+/** Pone "hoy" y los ajustes del momento en los datos armados */
+function frescoDatos_(s) {
+  var aj = (function () { try { return JSON.stringify(obtenerAjustes_()); } catch (e) { return 'null'; } })();
+  return s.replace(/^\{"hoy":"[^"]*"/, '{"hoy":"' + new Date().toISOString() + '"').replace('"ajustes":"@@AJUSTES@@"', function () { return '"ajustes":' + aj; });
+}
+/** Después de leer correos con cambios: deja los datos armados para que la próxima apertura sea instantánea */
+function precalentarDatos_() { try { datosRapidos_(); } catch (e) { console.log('Precalentar: ' + e); } }
+
+function obtenerDatos_(paraCache) {
   var marca0 = marcaDatos_();   // v2.14: se lee ANTES de leer la hoja (si algo cambia mientras tanto, la próxima vez trae todo)
   try { asegurarTiposV28_(); } catch (e) { console.log(e); }
   var cfgH = hoja_('Config');
@@ -985,7 +1024,7 @@ function obtenerDatos_() {
     tiposMovimiento: listaConfig_('Tipo de movimiento'),
     sobreEspecial: sobresEspeciales_(listaSobres.map(function (s) { return s.nombre; })),
     sobresMov: leerSobresMov_(),
-    ajustes: (function () { try { return obtenerAjustes_(); } catch (e) { return null; } })(),
+    ajustes: paraCache ? '@@AJUSTES@@' : (function () { try { return obtenerAjustes_(); } catch (e) { return null; } })(),
     fondos: leerFondos_(),
     recurrentes: (function () { try { return leerRecurrentes_(); } catch (e) { return []; } })(),   // v2.14 (#58e)
     viajes: leerViajes_(),
@@ -1954,7 +1993,7 @@ function abrirApp_(sesion, marca) {
   var p = PropertiesService.getScriptProperties(), actual = marcaDatos_();
   var r = { acceso: acc, marca: actual, ultimaRevision: p.getProperty('ULTIMA_REVISION') };
   if (marca && String(marca) === actual) { r.sinCambios = true; r.hoy = new Date().toISOString(); }
-  else r.datos = obtenerDatos_();
+  else r.datos = datosRapidos_();   // v2.23.0 (#78 B)
   return r;
 }
 
@@ -2499,6 +2538,7 @@ function procesarCorreos() {
     if (r.compras + r.pagos > 0) { try { tareasDespuesDeLeer_(); } catch (e) { console.log('Después de leer: ' + e); } }
     if (r.compras + r.pagos + r.revisar + (r.unidas || 0) > 0) marcarCambio_();   // v2.14 · v2.17: también si se unió una manual
     try { enviarPushCompras_(r.nuevos); } catch (e) { console.log('Aviso push: ' + e); }   // v2.22.0 (#78 A)
+    if (r.compras + r.pagos + r.revisar + (r.unidas || 0) > 0) precalentarDatos_();   // v2.23.0 (#78 B): al abrir la app ya están armados
     PropertiesService.getScriptProperties().setProperty('REVISION_APP', String(inicio));
     // La próxima vez revisa desde 10 min antes (por si un correo llegó tarde; no se duplica)
     PropertiesService.getScriptProperties().setProperty('ULTIMA_REVISION', String(inicio - 10 * 60 * 1000));
@@ -2677,13 +2717,13 @@ function buscarIVAEstimado_(mov, fila, unidas) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.22.1';
+var VERSION_APP = '2.23.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
 /** Funciones que la app puede pedir. */
 var API = {
-  obtenerDatos: function () { return obtenerDatos_(); },
+  obtenerDatos: function () { return datosRapidos_(); },   // v2.23.0 (#78 B)
   guardarMovimiento: function (m) { return guardarMovimiento_(m); },
   eliminarMovimiento: function (f, c) { return eliminarMovimiento_(f, c); },
   pasarATasaCero: function (f, c, n, d) { return pasarATasaCero_(f, c, n, d); },

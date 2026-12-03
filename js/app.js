@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.22.1';
+  var VERSION_WEB = '2.23.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -154,6 +154,19 @@ var App = (function () {
   var cola = leerJSONSeguro('mf-cola') || [];
   var envios = 0, enviando = false, ultimoErrorCola = guardado('mf-cola-error', '');
   function movF(f) { return D.movimientos.filter(function (x) { return x.fila === f; })[0]; }
+  /** v2.23.0: la compra y las cuotas de una tasa cero (igual que movsDeTasaCero_ del servidor) */
+  function movsDeTC(fila, antes, z) {
+    var compra = null, porFecha = null, cuotas = [], dia = function (s) { return s ? String(s).slice(0, 10) : ''; };
+    D.movimientos.forEach(function (r) {
+      if (r.tipo === 'Cuota tasa cero' && String(r.autorizacion || '').indexOf('TC-' + fila + '-') === 0) { cuotas.push(r); return; }
+      if (r.tipo !== 'Compra tasa cero' || r.cuenta !== antes.tarjeta) return;
+      if (!compra && r.comercio === antes.descripcion) compra = r;
+      else if (!porFecha && z && dia(r.fecha) === dia(z.fechaCompra) && Math.abs((Number(r.monto) || 0) - (Number(z.monto) || 0)) < 0.01) porFecha = r;
+    });
+    return { compra: compra || porFecha, cuotas: cuotas };
+  }
+  /** v2.23.0: algo recién anotado que Google todavía no numeró */
+  function esperarGoogle(f) { if (f < 0) { toast('⏳ Eso todavía se está guardando en Google. Probá en un momentito.'); enviarCola(true); return true; } return false; }
   var APLICAR = {
     guardarSobresMov: function (args) { D.sobresMov = (D.sobresMov || []).concat(args[0].map(function (x) { return Object.assign({ fila: 0 }, x); })); },
     eliminarGrupoSobres: function (args) { D.sobresMov = (D.sobresMov || []).filter(function (x) { return x.grupo !== args[0]; }); },
@@ -208,6 +221,66 @@ var App = (function () {
       var datos = { fecha: x.fecha, compra: x.compra, tarjeta: x.tarjeta, monto: x.monto, moneda: x.moneda, origen: x.origen, gasto: x.gasto !== false, movimiento: x.movimiento || null, nota: x.nota, tipo: x.tipo || 'abono' };
       if (x.fila) { var ab = t.abonos.filter(function (z) { return z.fila === x.fila; })[0]; if (ab) Object.assign(ab, datos); }
       else if (!t.abonos.some(function (z) { return z.fila === it.temp; })) t.abonos.push(Object.assign({ fila: it.temp }, datos));
+    },
+    // v2.23.0 (#78 D): préstamo, tasa cero y fondos al instante (lo mismo que hace Google, aplicado en el teléfono)
+    registrarPagoPrestamo: function (args, it) {
+      var p = args[0], P = D.prestamo; if (!P) return;
+      P.pagos = P.pagos || [];
+      if (P.pagos.some(function (x) { return x.cola === it.id; })) return;   // ya aplicado (al recargar con la cola pendiente)
+      if (p.comprobante && P.pagos.some(function (x) { return String(x.comprobante) === String(p.comprobante); })) return;
+      var prin = Number(p.principal) || 0, int = Number(p.intereses) || 0, pol = Number(p.polizas) || 0;
+      var saldo = typeof P.saldo === 'number' ? Math.round((P.saldo - prin) * 100) / 100 : null;
+      P.pagos.push({ fecha: p.fecha, comprobante: p.comprobante || '', principal: prin, intereses: int, polizas: pol, total: Math.round((prin + int + pol) * 100) / 100, saldo: saldo, tbp: null, tasa: p.tasa || null, vence: null, anticipo: null, cola: it.id });
+      if (saldo !== null) P.saldo = saldo;
+      if (typeof P.cuotasPagadas === 'number') P.cuotasPagadas++;
+      if (typeof P.restantes === 'number' && P.restantes > 0) P.restantes--;
+      P.ultimoPago = p.fecha;
+    },
+    actualizarSaldoFondo: function (args) {
+      var f = (D.fondos || []).filter(function (x) { return x.fila === args[0]; })[0]; if (!f) return;
+      f.saldo = Number(args[1]) || 0; f.fechaSaldo = new Date().toISOString(); f.intereses = Math.round((Number(args[2]) || 0) * 100) / 100;
+    },
+    pasarATasaCero: function (args, it) {
+      var o = movF(args[0]); if (!o || (D.tasaCero || []).some(function (t) { return t.fila === it.temp; })) return;
+      o.tipo = 'Compra tasa cero'; o.sobre = (D.sobreEspecial || {}).tasaCero || 'Cuotas tasa cero';
+      D.tasaCero = D.tasaCero || [];
+      D.tasaCero.push({ fila: it.temp, descripcion: o.comercio || 'Compra tasa cero', tarjeta: o.cuenta, fechaCompra: o.fecha, monto: o.monto, moneda: o.moneda || 'CRC', meses: Number(args[2]) || 1, primeraCuota: args[3], abonos: [] });
+    },
+    editarTasaCero: function (args) {
+      var fila = args[0], d = args[1], antes = args[2], t = tcPorFila(fila);
+      if (!t || t.descripcion !== antes.descripcion) return;
+      var desc = String(d.descripcion || '').trim() || antes.descripcion, tj = d.tarjeta || antes.tarjeta, m = movsDeTC(fila, antes, t);
+      if (m.compra) { m.compra.cuenta = tj; if (Number(d.monto)) m.compra.monto = Number(d.monto); }
+      m.cuotas.forEach(function (q) { q.cuenta = tj; q.comercio = String(q.comercio || '').replace(antes.descripcion, desc); });
+      (t.abonos || []).forEach(function (a) { a.compra = desc; if (a.tarjeta) a.tarjeta = tj; });
+      t.descripcion = desc; t.tarjeta = tj;
+      if (Number(d.monto)) t.monto = Number(d.monto);
+      if (Number(d.meses)) t.meses = Number(d.meses);
+      if (d.primeraCuota) t.primeraCuota = d.primeraCuota;
+    },
+    quitarTasaCero: function (args) {
+      var fila = args[0], antes = args[1], t = tcPorFila(fila);
+      if (!t || t.descripcion !== antes.descripcion) return;
+      var m = movsDeTC(fila, antes, t);
+      if (m.compra) { m.compra.tipo = 'Gasto'; m.compra.sobre = ''; }
+      // Google borra las cuotas (las filas de abajo suben) y los abonos de esa compra
+      m.cuotas.map(function (q) { return q.fila; }).filter(function (f) { return f > 0; }).sort(function (a, b) { return b - a; }).forEach(function (f) {
+        D.movimientos = D.movimientos.filter(function (x) { return x.fila !== f; });
+        D.movimientos.forEach(function (x) { if (x.fila > f) x.fila--; });
+      });
+      D.movimientos = D.movimientos.filter(function (x) { return m.cuotas.indexOf(x) < 0; });
+      var fuera = (t.abonos || []).map(function (a) { return a.fila; }).filter(function (f) { return f > 0; });
+      D.tasaCero = D.tasaCero.filter(function (x) { return x !== t; });
+      D.tasaCero.forEach(function (x) { (x.abonos || []).forEach(function (a) { if (a.fila > 0) a.fila -= fuera.filter(function (b) { return b < a.fila; }).length; }); });
+    },
+    eliminarAbonoTC: function (args) {
+      var f = args[0], ctl = args[1] || {}, hay = null;
+      (D.tasaCero || []).forEach(function (t) { (t.abonos || []).forEach(function (a) { if (a.fila === f) hay = a; }); });
+      if (!(f > 0) || !hay || (ctl.monto !== undefined && Math.abs((Number(hay.monto) || 0) - (Number(ctl.monto) || 0)) > 0.004)) return;
+      (D.tasaCero || []).forEach(function (t) {
+        t.abonos = (t.abonos || []).filter(function (a) { return a !== hay; });
+        t.abonos.forEach(function (a) { if (a.fila > f) a.fila--; });
+      });
     },
     // v2.15 (#62): reparto de un pago de tarjeta entre las compras tasa cero
     guardarRepartoTC: function (args, it) {
@@ -1242,7 +1315,9 @@ var App = (function () {
     if (b.dataset.seguro !== '1') { b.dataset.seguro = '1'; b.textContent = '¿Seguro? Tocá otra vez'; return; }
     var t = tcPorFila(abCtx.tcFila);
     var orig = (t.abonos || []).filter(function (a) { return a.fila === abCtx.abFila; })[0];
-    srv('eliminarAbonoTC', [abCtx.abFila, { monto: orig.monto }], function () { listo('Abono eliminado'); }, b);
+    if (esperarGoogle(abCtx.abFila)) return;
+    encolar('eliminarAbonoTC', [abCtx.abFila, { monto: orig.monto }], 'Borrar abono de ' + t.descripcion);   // v2.23.0 (#78 D)
+    hecho('Abono eliminado');
   }
   /** Bloque que se muestra dentro de un "Pago de tarjeta". */
   function bloqueAbonosDePago(m) {
@@ -2767,7 +2842,8 @@ var App = (function () {
   function guardarActualizarFondo(i) {
     var f = FD().lista[i], n = C.leerNumero(val('af-saldo'));
     if (n === null || n < 0) return toast('Escribí el saldo.');
-    srv('actualizarSaldoFondo', [f.fila, n, n - f.saldo], function () { listo('✅ Saldo actualizado'); }, $('af-ok'));
+    encolar('actualizarSaldoFondo', [f.fila, n, n - f.saldo], 'Saldo de ' + f.nombre);   // v2.23.0 (#78 D)
+    estadoLeido = null; hecho('✅ Saldo actualizado');
   }
 
   // ------------------------------------------------------------ PRESUPUESTO DE VIAJE (v1.7)
@@ -3447,7 +3523,9 @@ var App = (function () {
     var f = desdeInput(val('t-primera'));
     if (!(n > 0) || !f) return toast('Revisá los meses y la fecha.');
     var orig = D.movimientos.filter(function (x) { return x.fila === fila; })[0];
-    srv('pasarATasaCero', [fila, { monto: orig.monto }, n, f], function () { listo('✅ Ahora se cuenta en cuotas de ' + n + ' meses'); }, $('t-ok'));
+    if (esperarGoogle(fila)) return;
+    encolar('pasarATasaCero', [fila, { monto: orig.monto }, n, f], 'Tasa cero: ' + (orig.comercio || 'compra'));   // v2.23.0 (#78 D)
+    hecho('✅ Ahora se cuenta en cuotas de ' + n + ' meses');
   }
 
   function formCuenta(fila, pre, movFila) {
@@ -4104,15 +4182,22 @@ var App = (function () {
     if (!d.descripcion) return toast('Escribí la descripción.');
     if (!(d.monto > 0)) return toast('Revisá el monto.');
     if (!(d.meses >= 1 && d.meses <= 72)) return toast('Revisá los meses (1 a 72).');
-    srv('editarTasaCero', [fila, d, { descripcion: t.descripcion, tarjeta: t.tarjeta }], function (r) {
+    if (esperarGoogle(fila)) return;
+    var r = movsDeTC(fila, t, t); r = { cuotas: r.cuotas.length, abonos: (t.abonos || []).length };   // v2.23.0 (#78 D): al instante
+    var antes = { descripcion: t.descripcion, tarjeta: t.tarjeta };
+    encolar('editarTasaCero', [fila, d, antes], 'Editar tasa cero: ' + d.descripcion);
+    t = antes;
+    (function () {
       cerrar(); toast('✏️ Guardado' + (r && d.tarjeta !== t.tarjeta ? ' · pasó a ' + etiquetaCuenta(d.tarjeta) + (r.cuotas ? ' con ' + r.cuotas + ' cuota' + (r.cuotas === 1 ? '' : 's') : '') + (r.abonos ? ' y ' + r.abonos + ' abono' + (r.abonos === 1 ? '' : 's') : '') : ''), 4000);
-      cargar();
-    }, btn);
+      if (D) pintar();
+    })();
   }
   function quitarTC(fila, btn) {
     var t = tcPorFila(fila); if (!t) return;
     if (!confirm('¿Quitar "' + t.descripcion + '" de tasa cero? Vuelve a ser un gasto normal de ' + t.tarjeta + '.')) return;
-    srv('quitarTasaCero', [fila, { descripcion: t.descripcion, tarjeta: t.tarjeta }], function () { cerrar(); toast('Quitada de tasa cero'); ir('tasacero'); cargar(); }, btn);
+    if (esperarGoogle(fila)) return;
+    encolar('quitarTasaCero', [fila, { descripcion: t.descripcion, tarjeta: t.tarjeta }], 'Quitar tasa cero: ' + t.descripcion);   // v2.23.0 (#78 D)
+    cerrar(); toast('Quitada de tasa cero'); ir('tasacero');
   }
   // ---- v2.11.0 · activar / desactivar tarjetas y cuentas desde Ajustes (#52)
   var CL = { filtro: '' };
@@ -4365,7 +4450,9 @@ var App = (function () {
   function guardarPago() {
     var p = { fecha: desdeInput(val('p-fecha')), comprobante: val('p-comp').trim(), principal: C.leerNumero(val('p-prin')), intereses: C.leerNumero(val('p-int')), polizas: C.leerNumero(val('p-pol')) || 0 };
     if (!p.fecha || !p.principal || !p.intereses) return toast('Revisá la fecha, el principal y los intereses.');
-    srv('registrarPagoPrestamo', [p], function (r) { listo(r === 'duplicado' ? 'Ese comprobante ya estaba registrado' : '✅ Pago registrado'); }, $('p-ok'));
+    if (p.comprobante && (D.prestamo.pagos || []).some(function (x) { return String(x.comprobante) === p.comprobante; })) return toast('Ese comprobante ya estaba registrado');
+    encolar('registrarPagoPrestamo', [p], 'Pago del préstamo');   // v2.23.0 (#78 D)
+    hecho('✅ Pago registrado');
   }
 
   function formTBP() {
@@ -4734,13 +4821,8 @@ var App = (function () {
       if (n !== null && Math.abs(n - s.fondo.saldo) >= 0.005) cambios.push({ f: s.fondo, n: n });
     });
     if (!cambios.length) { cerrar(); return toast('No hubo cambios de saldo.'); }
-    var b = $('ef-ok'), k = 0;
-    var sig = function () {
-      if (k >= cambios.length) { estadoLeido = null; return listo('✅ ' + cambios.length + ' subcuenta' + (cambios.length === 1 ? '' : 's') + ' actualizada' + (cambios.length === 1 ? '' : 's')); }
-      var c = cambios[k++];
-      srv('actualizarSaldoFondo', [c.f.fila, c.n, c.n - c.f.saldo], sig, b);
-    };
-    sig();
+    cambios.forEach(function (c) { encolar('actualizarSaldoFondo', [c.f.fila, c.n, c.n - c.f.saldo], 'Saldo de ' + c.f.nombre); });   // v2.23.0 (#78 D)
+    estadoLeido = null; hecho('✅ ' + cambios.length + ' subcuenta' + (cambios.length === 1 ? '' : 's') + ' actualizada' + (cambios.length === 1 ? '' : 's'));
   }
 
   function formAcciones() {

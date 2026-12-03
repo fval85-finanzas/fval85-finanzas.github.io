@@ -1,8 +1,8 @@
 {
- "web": "2.22.1",
- "servidor": "2.22.1",
- "sha256": "50c4249cbfe0145b43d04f6ff197a5a47334461abe7546dae5d9e53fedaa5642",
- "novedades": "Probar aviso dice el motivo exacto si Firebase no acepta el aviso",
+ "web": "2.23.0",
+ "servidor": "2.23.0",
+ "sha256": "131c18e0a8a8ad04f86fc69dac56cc5dfffa63cb47ea6530acb86d0a8117c310",
+ "novedades": "La app abre más rápido: los datos quedan listos en el servidor\nPago del préstamo, tasa cero y saldos de fondos se ven al instante",
  "manifiesto": {
   "timeZone": "America/Costa_Rica",
   "dependencies": {},
