@@ -1095,7 +1095,8 @@ function datosPrestamo_() {
         polizas: (num_(r['Pólizas']) || 0) + (num_(r['Pólizas BCR']) || 0),
         total: num_(r['Total pagado']) || 0, saldo: num_(r['Saldo']),
         tbp: num_(r['TBP (tasa real)']), tasa: num_(r['Tasa BCR']),
-        vence: iso_(r['Vence (día 7)']), anticipo: num_(r['Días de anticipo'])
+        vence: iso_(r['Vence (día 7)']), anticipo: num_(r['Días de anticipo']),
+        cuota: num_(r['Cuota #']), polVida: num_(r['Pólizas']), polBCR: num_(r['Pólizas BCR']), ajuste: num_(r['Ajuste'])   // v2.25.0 (#85): detalle de cada pago
       };
     })
   };
@@ -1938,6 +1939,45 @@ function guardarSobre_(s) {
     }
     escribirFila_(t.hoja, fila, t.cols, datos);
     return fila;
+  });
+}
+
+/**
+ * v2.25.0 (#83): cambia el nombre de un sobre en todas partes: pestaña Sobres, Movimientos de sobres, Movimientos,
+ * Reglas y Recurrentes (columna "Sobre"), sobres especiales, ícono elegido y planes de pago guardados.
+ */
+function renombrarSobre_(viejo, nuevo) {
+  viejo = String(viejo || '').trim(); nuevo = String(nuevo || '').trim();
+  if (!viejo || !nuevo) throw new Error('Falta el nombre del sobre.');
+  if (viejo === nuevo) return { cambios: 0 };
+  return conBloqueo_(function () {
+    var t = leerTabla_('Sobres', 'Sobre');
+    var nombres = t.filas.map(function (r) { return texto_(r['Sobre']); });
+    if (nombres.indexOf(nuevo) >= 0) throw new Error('Ya hay un sobre llamado "' + nuevo + '".');
+    var yo = t.filas.filter(function (r) { return texto_(r['Sobre']) === viejo; })[0];
+    if (!yo) throw new Error('No encontré el sobre "' + viejo + '". Recargá los datos.');
+    var esp = sobresEspeciales_(nombres);
+    t.hoja.getRange(yo._fila, t.cols['Sobre']).setValue(nuevo);
+    var r = { cambios: 1 };
+    [['Movimientos de sobres', 'Fecha'], ['Movimientos', 'Fecha'], ['Reglas', 'Si el comercio contiene'], ['Recurrentes', 'Descripción']].forEach(function (x) {
+      if (!libro_().getSheetByName(x[0])) return;
+      var h = hoja_(x[0]), f0 = FILA_ENCABEZADO[x[0]] || 4, cols = columnas_(h, f0), c = cols['Sobre'];
+      var n = h.getLastRow() - f0; if (!c || n <= 0) return;
+      var vals = h.getRange(f0 + 1, c, n, 1).getValues().map(function (f) { return f[0]; }), k = 0;
+      vals = vals.map(function (v) { if (String(v).trim() === viejo) { k++; return nuevo; } return v; });
+      if (k) { escribirColumna_(h, f0 + 1, c, vals); r.cambios += k; }
+    });
+    var p = PropertiesService.getScriptProperties();
+    ['prestamo', 'fondos', 'tarjetas', 'tasaCero'].forEach(function (k) { if (esp[k] === viejo) p.setProperty('SOBRE_ESP_' + k.toUpperCase(), nuevo); });
+    var pr = prefs_(), cambioPr = false;
+    if (pr.iconosSobre && pr.iconosSobre[viejo] !== undefined) { pr.iconosSobre[nuevo] = pr.iconosSobre[viejo]; delete pr.iconosSobre[viejo]; cambioPr = true; }
+    ['planes', 'planesEsp'].forEach(function (k) {
+      if (!pr[k]) return;
+      var a = JSON.stringify(pr[k]), b = a.split(JSON.stringify(viejo)).join(JSON.stringify(nuevo));
+      if (a !== b) { pr[k] = JSON.parse(b); cambioPr = true; }
+    });
+    if (cambioPr) p.setProperty('PREFS', JSON.stringify(pr));
+    return r;
   });
 }
 
@@ -2886,7 +2926,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.24.0';
+var VERSION_APP = '2.25.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -2920,7 +2960,8 @@ var API = {
   editarTasaCero: function (f, d, antes) { return editarTasaCero_(f, d, antes); },
   quitarTasaCero: function (f, antes) { return quitarTasaCero_(f, antes); },
   guardarCuenta: function (c) { return guardarCuenta_(c); },
-  guardarSobre: function (s) { return guardarSobre_(s); },
+  guardarSobre: function (s) { var f = guardarSobre_(s); if (s && s.renombrar) renombrarSobre_(s.renombrar.de, s.renombrar.a); return f; },   // v2.25.0 (#83)
+  renombrarSobre: function (v, n) { return renombrarSobre_(v, n); },
   registrarPagoPrestamo: function (p) { return registrarPago_(p); },
   registrarTBP: function (f, t) { return registrarTBP_(f, t); },
   traerTBP: function (f) { return traerTBP_(f); },   // v2.24.0 (#81)

@@ -1149,3 +1149,21 @@ input.con-calc { padding-right: 50px !important; }
 .sv-icos .chip { font-size: 18px; padding: 6px 9px; }
 .sv-cuenta { font-size: 12px; font-weight: 800; padding: 3px 9px; border-radius: 10px; background: color-mix(in srgb, var(--acento) 18%, transparent); color: var(--acento); white-space: nowrap; }
 .sv-caja > .fila { align-items: center; }
+
+/* v2.25.0 (#86): filas de chips que se deslizan suave; sombreado en el borde cuando hay más */
+.chips.desliza, .rap .chips { position: relative; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; scroll-behavior: auto; touch-action: pan-x pan-y; }
+.chips.desliza.mas-der, .rap .chips.mas-der { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+.chips.desliza.mas-izq, .rap .chips.mas-izq { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px); mask-image: linear-gradient(to right, transparent, #000 32px); }
+.chips.desliza.mas-izq.mas-der, .rap .chips.mas-izq.mas-der { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); }
+.chips.desliza .chip { flex-shrink: 0; }
+
+/* v2.25.0 (#83): elegir el ícono del sobre */
+.ico-grid { margin-top: 6px; padding: 6px 10px 10px; border: 1px solid var(--borde); border-radius: 14px; background: var(--fondo); }
+.ico-fila { display: flex; flex-wrap: wrap; gap: 6px; }
+.ico-op { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--borde); background: var(--tarjeta); font-size: 22px; display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; }
+.ico-op.on { border-color: var(--acento); box-shadow: 0 0 0 2px var(--acento) inset; }
+
+/* v2.25.0 (#85): detalle de un pago del préstamo */
+.toca-pr { cursor: pointer; }
+.barra-pr { display: flex; height: 10px; border-radius: 6px; overflow: hidden; margin: 10px 0 6px; background: var(--linea); }
+.barra-pr i { display: block; height: 100%; }

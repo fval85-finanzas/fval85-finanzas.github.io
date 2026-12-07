@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.24.0';
+  var VERSION_WEB = '2.25.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -494,13 +494,43 @@ var App = (function () {
       return '<button class="' + (t[0] === activa ? 'on' : '') + '" onclick="App.ir(\'' + t[0] + '\')"' + (t[0] === activa ? ' aria-current="page"' : '') + '><span class="tab-ic">' + ico(t[2]) +
         (t[0] === 'ajustes' ? badgeCola() : '') + '</span>' + t[1] + '</button>';
     }).join('');
+    chipsGuardar();
     document.querySelectorAll('.pantalla').forEach(function (s) { s.classList.toggle('activa', s.id === 'p-' + pantalla); });
     ({
       inicio: pInicio, movimientos: pMovimientos, tarjetas: pTarjetas, sobres: pSobres, prestamo: pPrestamo, ajustes: pAjustes,
       mas: pMas, calculadora: pCalc, tasacero: pTasaCero, tcdetalle: pTCDetalle, porasignar: pPorAsignar, reparto: pReparto, limpiar: pLimpiar, fondos: pFondos, medeben: pMeDeben, super: pSuper, lista: pLista, plan: pPlan, sobre: pSobre, ctamov: pCtaMov, revisar: pRevisar, aldia: pAlDia, viajes: pViajes, viaje: pViaje, reportes: pReportes, patrimonio: pPatrimonio, presupuesto: pPresupuesto
     })[pantalla](res, sob);
+    chipsArreglar();   // v2.25.0 (#86)
     formatearMontos();
     montarCalc(); if (CALC.abierta) pintarCalc();
+  }
+
+  // ---- v2.25.0 (#86): filas de chips que se deslizan: no brincan al inicio al tocar un chip, el elegido queda centrado
+  // (con un deslizado suave) y se sombrea el borde cuando hay más chips de ese lado.
+  var chipsPos = {};
+  var SEL_CHIPS = '.chips.desliza, .rap .chips';
+  function chipsGuardar() {
+    var p = document.getElementById('p-' + pantalla); if (!p) return;
+    p.querySelectorAll(SEL_CHIPS).forEach(function (c, i) { chipsPos[pantalla + ':' + i] = c.scrollLeft; });
+  }
+  function chipsArreglar(raiz) {
+    var p = raiz || document.getElementById('p-' + pantalla); if (!p) return;
+    p.querySelectorAll(SEL_CHIPS).forEach(function (c, i) {
+      var k = pantalla + ':' + i;
+      if (!raiz && chipsPos[k] !== undefined) c.scrollLeft = chipsPos[k];
+      if (!c._chFx) { c._chFx = 1; c.addEventListener('scroll', function () { chipsBordes(c); }, { passive: true }); }
+      var on = c.querySelector('.chip.on');
+      if (on && c.scrollWidth > c.clientWidth + 4) {
+        var obj = on.offsetLeft - (c.clientWidth - on.offsetWidth) / 2;
+        obj = Math.max(0, Math.min(obj, c.scrollWidth - c.clientWidth));
+        if (Math.abs(obj - c.scrollLeft) > 2) { try { c.scrollTo({ left: obj, behavior: 'smooth' }); } catch (e) { c.scrollLeft = obj; } }
+      }
+      chipsBordes(c);
+    });
+  }
+  function chipsBordes(c) {
+    var izq = c.scrollLeft > 4, der = c.scrollLeft + c.clientWidth < c.scrollWidth - 4;
+    c.classList.toggle('mas-izq', izq); c.classList.toggle('mas-der', der);
   }
 
   // ------------------------------------------------------------ INICIO
@@ -2187,7 +2217,8 @@ var App = (function () {
     [/personal|gastos|varios|otros/, '🙂']
   ];
   function sinTildes(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
-  function iconoSobre(n) { var s = sinTildes(n); for (var i = 0; i < ICONOS_SOBRE.length; i++) if (ICONOS_SOBRE[i][0].test(s)) return ICONOS_SOBRE[i][1]; return '✉'; }
+  function iconoSobre(n) { var el = (PREFS().iconosSobre || {})[n]; if (el) return el;   // v2.25.0 (#83): ícono elegido por vos
+    var s = sinTildes(n); for (var i = 0; i < ICONOS_SOBRE.length; i++) if (ICONOS_SOBRE[i][0].test(s)) return ICONOS_SOBRE[i][1]; return '✉'; }
   function sobreInfo(nombre, moneda) {
     if (!D || sinServidorSobres()) return null;
     var l = SB().lista.filter(function (s) { return s.nombre === nombre; });
@@ -2695,7 +2726,7 @@ var App = (function () {
   // ---- un sobre (editar y ver su mes)
   function formSobre(i, soloEditar) {
     if (i === undefined) {
-      return abrir('<h2>Nuevo sobre</h2><label class="campo"><span>Nombre</span><input id="s-nombre" placeholder="Ej. Mascotas"></label>' +
+      return abrir('<h2>Nuevo sobre</h2><label class="campo"><span>Nombre</span><input id="s-nombre" placeholder="Ej. Mascotas"></label>' + campoIcono('') +
         '<div class="dos"><label class="campo"><span>Moneda</span><select id="s-moneda"><option value="CRC">Colones ₡</option><option value="USD">Dólares $</option></select></label>' +
         '<label class="campo"><span>Tipo</span><select id="s-tipo"><option>Variable</option><option>Fijo</option><option>Ahorro</option></select></label></div>' +
         '<label class="campo"><span>Reparto de siempre (por mes)</span><input id="s-monto" data-dinero inputmode="decimal" placeholder="0"></label>' +
@@ -2710,6 +2741,7 @@ var App = (function () {
         return '<div class="item" style="cursor:default;padding:10px 14px"><span class="cuerpo"><span class="nombre" style="display:block;font-size:14px">' + esc(e.tipo || '') + (e.nota ? ' · ' + esc(e.nota) : '') + '</span><span class="det" style="display:block">' + fechaCorta(e.fecha) + '</span></span>' +
           '<span class="monto"><b class="' + (e.monto >= 0 ? 'verde' : '') + '">' + (e.monto >= 0 ? '+' : '−') + din(Math.abs(e.monto), s.moneda) + '</b></span></div>';
       }).join('') + '</div>' : soloEditar ? '' : '<div class="suave chico">Sin movimientos en ' + nombreMes(mes).toLowerCase() + '.</div>') +
+      '<label class="campo"><span>Nombre</span><input id="s-nom-ed" value="' + esc(s.nombre) + '" data-viejo="' + esc(s.nombre) + '"></label>' + campoIcono(s.nombre) +   // v2.25.0 (#83)
       (s.asignadoAuto ? '' : '<label class="campo"><span>Reparto de siempre (por mes)</span><input id="s-monto" data-dinero inputmode="decimal" value="' + r(s.asignado) + '"></label>') +
       '<div class="dos-campos"><label class="campo compacto"><span>Saldo inicial</span><input id="s-saldo" data-dinero inputmode="decimal" value="' + r(s.saldoInicial) + '"></label>' +
       '<label class="campo compacto"><span>Meta (opcional)</span><input id="s-meta" data-dinero inputmode="decimal" value="' + r(s.meta) + '"></label></div>' +
@@ -2728,7 +2760,59 @@ var App = (function () {
     var s = fila ? { fila: fila, asignado: monto, saldoInicial: saldo, meta: meta || '', tipo: val('s-tipo') }
       : { nombre: val('s-nombre').trim(), moneda: val('s-moneda'), tipo: val('s-tipo'), asignado: monto, saldoInicial: saldo };
     if (!fila && !s.nombre) return toast('Falta el nombre del sobre.');
-    srv('guardarSobre', [s], function () { listo('✅ Sobre guardado'); }, $('s-ok'));
+    // v2.25.0 (#83): nombre nuevo e ícono elegido
+    var viejo = $('s-nom-ed') ? $('s-nom-ed').getAttribute('data-viejo') : null, nuevo = $('s-nom-ed') ? val('s-nom-ed').trim() : null;
+    if (fila && $('s-nom-ed')) {
+      if (!nuevo) return toast('Falta el nombre del sobre.');
+      if (nuevo !== viejo) {
+        if (SB().lista.concat(D.sobresArch || []).some(function (x) { return x.nombre === nuevo; })) return toast('Ya hay un sobre con ese nombre.');
+        s.renombrar = { de: viejo, a: nuevo };
+      }
+    }
+    var clave = fila ? (nuevo || viejo) : s.nombre, ic = $('s-icono') ? val('s-icono') : null, mapa = Object.assign({}, PREFS().iconosSobre || {});
+    var antes = JSON.stringify(mapa);
+    if (fila && viejo && viejo !== clave && mapa[viejo] !== undefined) { mapa[clave] = mapa[viejo]; delete mapa[viejo]; }
+    if (ic !== null) { if (ic) mapa[clave] = ic; else delete mapa[clave]; }
+    if (JSON.stringify(mapa) !== antes) guardarPrefs({ iconosSobre: mapa }, 'Ícono del sobre ' + nomSobre(clave));
+    srv('guardarSobre', [s], function () {
+      if (s.renombrar) renombrarLocal(s.renombrar.de, s.renombrar.a);
+      listo(s.renombrar ? '✅ Ahora se llama «' + nomSobre(s.renombrar.a) + '»' : '✅ Sobre guardado');
+    }, $('s-ok'));
+  }
+
+  // ---- v2.25.0 (#83): elegir el ícono de un sobre
+  var ICONOS_ELEGIR = [
+    ['Casa', '🏠 🏡 🛋️ 🔑 🧹 💡 🔧 🛠️ 🪴 🛏️'], ['Comida', '🛒 🍔 🍕 🍽️ ☕ 🥦 🍎 🥩 🍺 🧃'], ['Transporte', '🚗 ⛽ 🚌 🛵 🅿️ 🚕 ✈️ 🧳 🗺️ 🏖️'],
+    ['Salud', '💊 🩺 🦷 🏥 💪 🧘 👓 🩹'], ['Plata', '💰 📈 🏦 💵 💳 🪙 🐷 💎 🎯 🧾 📊 🛡️'], ['Familia', '👶 🎒 📚 🎓 🧸 🎁 🎂 💍 👨‍👩‍👧 ❤️'],
+    ['Otros', '🐶 🐱 🐾 🎮 📱 💻 📺 🎬 🎵 ⚽ 👕 👟 💇 ⛪ 🌱 🎉 🔔 ✉']
+  ];
+  function campoIcono(nombre) {
+    var el = (PREFS().iconosSobre || {})[nombre] || '', ver = el || (nombre ? iconoSobre(nombre) : '✉');
+    return '<div class="campo"><span>Ícono</span><input type="hidden" id="s-icono" value="' + esc(el) + '" data-auto="' + esc(nombre ? iconoSobre_auto(nombre) : '✉') + '">' +
+      '<button type="button" class="btn sec ico-btn" id="s-ico-btn" onclick="App.icoGrid()" style="justify-content:flex-start;gap:12px"><span id="s-ico-ver" style="font-size:24px">' + ver + '</span><span id="s-ico-txt">' + (el ? 'Elegido por vos · cambiar' : 'Automático · cambiar') + '</span></button>' +
+      '<div id="s-ico-grid" class="ico-grid" hidden>' + ICONOS_ELEGIR.map(function (g) {
+        return '<div class="suave chico" style="margin:8px 2px 4px">' + g[0] + '</div><div class="ico-fila">' + g[1].split(' ').map(function (e) { return '<button type="button" class="ico-op' + (e === el ? ' on' : '') + '" onclick="App.icoElegir(\'' + e + '\')">' + e + '</button>'; }).join('') + '</div>';
+      }).join('') + '<button type="button" class="btn sec chico" style="margin-top:8px" onclick="App.icoElegir(\'\')">↺ Automático (según el nombre)</button></div></div>';
+  }
+  function iconoSobre_auto(n) { var s = sinTildes(n); for (var i = 0; i < ICONOS_SOBRE.length; i++) if (ICONOS_SOBRE[i][0].test(s)) return ICONOS_SOBRE[i][1]; return '✉'; }
+  function icoGrid() { var g = $('s-ico-grid'); if (g) g.hidden = !g.hidden; }
+  function icoElegir(e) {
+    $('s-icono').value = e;
+    $('s-ico-ver').textContent = e || $('s-icono').getAttribute('data-auto');
+    $('s-ico-txt').textContent = e ? 'Elegido por vos · cambiar' : 'Automático · cambiar';
+    document.querySelectorAll('#s-ico-grid .ico-op').forEach(function (b) { b.classList.toggle('on', b.textContent === e); });
+    $('s-ico-grid').hidden = true;
+  }
+  /** Lo mismo que hace Google al renombrar, en el teléfono (así se ve al instante) */
+  function renombrarLocal(de, a) {
+    (D.sobres || []).concat(D.sobresArch || []).forEach(function (x) { if (x.nombre === de) x.nombre = a; });
+    (D.sobresMov || []).forEach(function (x) { if (x.sobre === de) x.sobre = a; });
+    (D.movimientos || []).forEach(function (x) { if (x.sobre === de) x.sobre = a; });
+    (D.reglas || []).forEach(function (x) { if (x.sobre === de) x.sobre = a; });
+    (D.recurrentes || []).forEach(function (x) { if (x.sobre === de) x.sobre = a; });
+    var e = D.sobreEspecial || {}; Object.keys(e).forEach(function (k) { if (e[k] === de) e[k] = a; });
+    if (SOB && SOB.nombre === de) SOB.nombre = a;
+    sbMemo = null;
   }
 
   /** Dentro de un movimiento: a qué sobres quedó asignado (y cambiarlo). */
@@ -3355,10 +3439,10 @@ var App = (function () {
     var mostrar = verTodoHistorial ? hist : hist.slice(0, 6);
     h += plegable('pr-hist', 'Historial de pagos', p.cuotasPagadas + ' pagos', '<div class="tabla"><span class="h">Fecha</span><span class="h d">Interés</span><span class="h d">Capital</span><span class="h d">Saldo</span>' +
       mostrar.map(function (x) {
-        var d = new Date(x.fecha);
-        return '<span>' + d.getDate() + ' ' + MESES_C[d.getMonth()] + ' ' + String(d.getFullYear()).slice(2) + (Math.round(x.anticipo) > 0 ? '<br><span class="suave chico">' + Math.round(x.anticipo) + (Math.round(x.anticipo) === 1 ? ' día' : ' días') + ' antes</span>' : '') + '</span>' +
-          '<span class="d">' + din(Math.round(x.intereses), 'CRC') + '</span><span class="d">' + din(Math.round(x.principal), 'CRC') + '</span>' +
-          '<span class="d fuerte"><span class="m">₡' + ((x.saldo || 0) / 1e6).toFixed(2).replace('.', ',') + ' M</span></span>';
+        var d = new Date(x.fecha), k = p.pagos.indexOf(x), tq = ' class="toca-pr" onclick="App.verPagoPr(' + k + ')"';   // v2.25.0 (#85): tocar = detalle completo
+        return '<span' + tq + '>' + d.getDate() + ' ' + MESES_C[d.getMonth()] + ' ' + String(d.getFullYear()).slice(2) + (Math.round(x.anticipo) > 0 ? '<br><span class="suave chico">' + Math.round(x.anticipo) + (Math.round(x.anticipo) === 1 ? ' día' : ' días') + ' antes</span>' : '') + '</span>' +
+          '<span class="d toca-pr" onclick="App.verPagoPr(' + k + ')">' + din(Math.round(x.intereses), 'CRC') + '</span><span class="d toca-pr" onclick="App.verPagoPr(' + k + ')">' + din(Math.round(x.principal), 'CRC') + '</span>' +
+          '<span class="d fuerte toca-pr" onclick="App.verPagoPr(' + k + ')"><span class="m">₡' + ((x.saldo || 0) / 1e6).toFixed(2).replace('.', ',') + ' M</span> ›</span>';
       }).join('') + '</div>' +
       (hist.length > 6 ? '<button class="btn sec chico" style="justify-content:center" onclick="App.historial()">' + (verTodoHistorial ? 'Ver menos' : 'Ver todo el historial') + '</button>' : ''));
     h += '<div class="suave chico" style="text-align:center">Intereses pagados en total: ' + din(p.interesesTotal, 'CRC') + '</div>';
@@ -3366,7 +3450,7 @@ var App = (function () {
   }
 
   // ------------------------------------------------------------ PANELES (formularios)
-  function abrir(html) { $('panel').innerHTML = '<div class="asa"></div>' + html; $('velo').classList.add('abierto'); formatearMontos(); calcMini($('panel')); if (CALC.abierta) setTimeout(pintarCalc, 50); }
+  function abrir(html) { $('panel').innerHTML = '<div class="asa"></div>' + html; $('velo').classList.add('abierto'); formatearMontos(); chipsArreglar($('panel')); calcMini($('panel')); if (CALC.abierta) setTimeout(pintarCalc, 50); }
   function cerrar() { $('velo').classList.remove('abierto'); }
   function val(id) { var e = $(id); return e ? e.value : ''; }
   function listo(msg) {
@@ -4534,6 +4618,53 @@ var App = (function () {
     if (p.comprobante && (D.prestamo.pagos || []).some(function (x) { return String(x.comprobante) === p.comprobante; })) return toast('Ese comprobante ya estaba registrado');
     encolar('registrarPagoPrestamo', [p], 'Pago del préstamo');   // v2.23.0 (#78 D)
     hecho('✅ Pago registrado');
+  }
+
+  // ---- v2.25.0 (#85): un pago del historial del préstamo, completo y con decimales
+  function verPagoPr(i) {
+    var P = D.prestamo, l = (P && P.pagos) || [], x = l[i]; if (!x) return;
+    var ant = i > 0 ? l[i - 1] : null, n2 = function (v) { return din(v || 0, 'CRC', true); };
+    var antes = ant && typeof ant.saldo === 'number' ? ant.saldo : (typeof x.saldo === 'number' ? Math.round((x.saldo + (x.principal || 0)) * 100) / 100 : null);
+    var tot = x.total || ((x.principal || 0) + (x.intereses || 0) + (x.polizas || 0)), d = new Date(x.fecha);
+    var fila = function (a, b, extra) { return '<div class="fila" style="padding:7px 0;border-bottom:1px solid var(--linea)"><span class="suave">' + a + '</span><span style="text-align:right">' + b + (extra ? '<span class="suave chico" style="display:block">' + extra + '</span>' : '') + '</span></div>'; };
+    var pc = function (v) { return tot ? Math.round(v / tot * 1000) / 10 : 0; };
+    var dif = function (a, b, buenoSiBaja) {
+      if (!ant || typeof a !== 'number' || typeof b !== 'number') return '';
+      var df = Math.round((a - b) * 100) / 100; if (Math.abs(df) < 0.005) return 'igual que el pago anterior';
+      var bueno = buenoSiBaja ? df < 0 : df > 0;
+      return '<span class="' + (bueno ? 'verde' : 'naranja') + '">' + (df > 0 ? '↑ ' : '↓ ') + txt(Math.abs(df), 'CRC', true) + '</span> vs. el anterior';
+    };
+    var cap = pc(x.principal || 0), int = pc(x.intereses || 0), pol = Math.max(0, Math.round((100 - cap - int) * 10) / 10);
+    var h = '<div class="suave chico">Préstamo · pago ' + (i + 1) + ' de ' + l.length + '</div>' +
+      '<div class="fila" style="align-items:center"><button class="btn-icono" aria-label="Pago anterior" onclick="App.verPagoPr(' + (i - 1) + ')"' + (i > 0 ? '' : ' disabled') + '>' + ico('atras') + '</button>' +
+      '<h2 style="margin:0;text-align:center;flex:1">' + d.getDate() + ' ' + MESES_C[d.getMonth()] + ' ' + d.getFullYear() + '</h2>' +
+      '<button class="btn-icono" aria-label="Pago siguiente" onclick="App.verPagoPr(' + (i + 1) + ')"' + (i < l.length - 1 ? '' : ' disabled') + '>' + ico('adelante') + '</button></div>' +
+      '<div style="text-align:center;margin:6px 0 2px"><span class="suave chico">Total pagado</span><div style="font-size:28px;font-weight:800">' + n2(tot) + '</div>' + (ant ? '<span class="chico">' + dif(tot, ant.total, true) + '</span>' : '') + '</div>' +
+      '<div class="barra-pr" title="Capital / intereses / pólizas"><i style="width:' + cap + '%;background:#3DD68C"></i><i style="width:' + int + '%;background:#F08A4B"></i><i style="width:' + pol + '%;background:#8A93A0"></i></div>' +
+      '<div class="suave chico" style="text-align:center"><b style="color:#3DD68C">■</b> Capital ' + String(cap).replace('.', ',') + '% · <b style="color:#F08A4B">■</b> Intereses ' + String(int).replace('.', ',') + '% · <b style="color:#8A93A0">■</b> Pólizas ' + String(pol).replace('.', ',') + '%</div>' +
+      '<div class="caja" style="gap:0;margin-top:10px">' +
+      fila('Abono a capital', '<b>' + n2(x.principal) + '</b>', dif(x.principal, ant && ant.principal, false)) +
+      fila('Intereses', '<b>' + n2(x.intereses) + '</b>', dif(x.intereses, ant && ant.intereses, true)) +
+      (typeof x.polVida === 'number' || typeof x.polBCR === 'number'
+        ? (x.polVida ? fila('Pólizas', n2(x.polVida)) : '') + (x.polBCR ? fila('Pólizas BCR', n2(x.polBCR)) : '') + fila('Pólizas en total', n2(x.polizas))
+        : fila('Pólizas', n2(x.polizas))) +
+      (x.ajuste ? fila('Ajuste', n2(x.ajuste)) : '') +
+      fila('Saldo antes', antes === null ? '—' : n2(antes)) + fila('Saldo después', typeof x.saldo === 'number' ? '<b>' + n2(x.saldo) + '</b>' : '—') + '</div>' +
+      '<div class="caja" style="gap:0;margin-top:8px">' +
+      (x.cuota ? fila('Cuota #', String(x.cuota) + (P.plazo ? ' de ' + P.plazo : '')) : '') +
+      fila('Fecha y hora', fechaCorta(x.fecha) + (hora(x.fecha) ? ' ' + hora(x.fecha) : '')) +
+      (x.comprobante ? fila('Comprobante', esc(x.comprobante)) : '') +
+      (x.vence ? fila('Vencía', fechaCorta(x.vence)) : '') +
+      (typeof x.anticipo === 'number' ? fila('Días de anticipo', String(Math.round(x.anticipo * 100) / 100).replace('.', ',')) : '') +
+      (typeof x.tbp === 'number' ? fila('TBP', C.pct(x.tbp)) : '') + (typeof x.tasa === 'number' ? fila('Tasa del préstamo', C.pct(x.tasa)) : '') + '</div>' +
+      '<div class="acciones"><button class="btn sec" onclick="App.copiarPagoPr(' + i + ')">📋 Copiar</button><button class="btn sec" onclick="App.cerrar()">Cerrar</button></div>';
+    abrir(h);
+  }
+  function copiarPagoPr(i) {
+    var x = ((D.prestamo || {}).pagos || [])[i]; if (!x) return;
+    var t = ['Pago del préstamo · ' + fechaCorta(x.fecha), 'Total: ' + txt(x.total, 'CRC', true), 'Capital: ' + txt(x.principal, 'CRC', true), 'Intereses: ' + txt(x.intereses, 'CRC', true),
+      'Pólizas: ' + txt(x.polizas, 'CRC', true), 'Saldo: ' + (typeof x.saldo === 'number' ? txt(x.saldo, 'CRC', true) : '—'), x.comprobante ? 'Comprobante: ' + x.comprobante : ''].filter(String).join('\n');
+    try { navigator.clipboard.writeText(t).then(function () { toast('📋 Copiado'); }, function () { toast('No se pudo copiar.'); }); } catch (e) { toast('No se pudo copiar.'); }
   }
 
   function formTBP() {
@@ -5951,7 +6082,7 @@ var App = (function () {
   }
 
   // ==================================================================== v2.5
-  var SERVIDOR_MIN = '2.15.0';
+  var SERVIDOR_MIN = '2.25.0';
   function cmpVer(a, b) { var x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (var i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; }
   function PREFS() { return (AJ && AJ.prefs) || (D && D.ajustes && D.ajustes.prefs) || leerJSONSeguro('mf-prefs') || {}; }
   function guardarPrefs(parcial, desc) {
@@ -8742,7 +8873,8 @@ var App = (function () {
     formMovimiento: formMovimiento, monedaDeCuenta: monedaDeCuenta, guardarMov: guardarMov, borrarMov: borrarMov, negCambiar: negCambiar, negEfectivo: negEfectivo, negIgual: negIgual, pintarQuedaForm: pintarQuedaForm,
     formTasaCero: formTasaCero, cuotaTC: cuotaTC, guardarTC: guardarTC,
     formCuenta: formCuenta, guardarCta: guardarCta, formSobre: formSobre, guardarSob: guardarSob,
-    formPago: formPago, guardarPago: guardarPago, formTBP: formTBP, guardarTBP: guardarTBP, traerTBP: traerTBP,
+    formPago: formPago, guardarPago: guardarPago, formTBP: formTBP, guardarTBP: guardarTBP, traerTBP: traerTBP, verPagoPr: verPagoPr, copiarPagoPr: copiarPagoPr, icoGrid: icoGrid, icoElegir: icoElegir,   // v2.25.0
+   
     smTodo: smTodo, mvDisp: mvDisp, mvTodo: mvTodo, rvTCNo: rvTCNo, formNuevaTC: formNuevaTC, ntPrimera: ntPrimera, ntCuota: ntCuota, guardarNuevaTC: guardarNuevaTC, formReleer: formReleer, releer: releer,   // v2.24.0
     revisarCorreos: revisarCorreos,
     verNuevas: verNuevas, cerrarNuevas: cerrarNuevas,
