@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.23.0';
+  var VERSION_WEB = '2.24.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -979,7 +979,7 @@ var App = (function () {
   function mesCorto(d) { return d ? MESES_C[d.getMonth()] + ' ' + d.getFullYear() : '—'; }
 
   function pTasaCero(res) {
-    var h = cabMes('Tasa cero');
+    var h = cabMes('Tasa cero', botonNuevo('Compra', 'App.formNuevaTC()'));   // v2.24.0 (#82 C)
     var items = D.tasaCero.map(function (t) { return { t: t, e: C.estadoTasaCero(t, hoy) }; });
     var pend = { CRC: 0, USD: 0 };
     items.forEach(function (x) { pend[x.t.moneda === 'USD' ? 'USD' : 'CRC'] += x.e.saldo; });
@@ -1002,7 +1002,7 @@ var App = (function () {
     }
     h += activas.length ? '<div class="seccion">Activas · ' + activas.length + '</div><div class="caja sinpad">' + activas.map(filaTC).join('') + '</div>' : '<div class="caja vacio">No tenés compras a tasa cero activas.</div>';
     if (cerradas.length) h += plegable('tc-term', 'Terminadas', String(cerradas.length), cerradas.map(filaTC).join(''));
-    h += '<div class="suave chico" style="text-align:center">Tocá una compra para ver el detalle o hacer un abono extra. Para agregar una: abrila en Movimientos y tocá <b>Pasar a tasa cero</b>.</div>';
+    h += '<div class="suave chico" style="text-align:center">Tocá una compra para ver el detalle o hacer un abono extra. Para agregar una: <b>＋ Compra</b> arriba, o abrila en Movimientos y tocá <b>Pasar a tasa cero</b>.</div>';
     $('p-tasacero').innerHTML = h;
   }
   // ---- v2.1: ver el plan con la cuota que baja (como lo calcula el banco con abonos) o con la cuota fija original
@@ -2625,12 +2625,26 @@ var App = (function () {
   function formMover(desde) {
     var mon = 'CRC';
     abrir('<h2>Mover entre sobres</h2>' +
-      '<label class="campo"><span>De</span><select id="mv-de">' + opcionesSobre(mon, desde, true) + '</select></label>' +
+      '<div id="mv-disp"></div>' +
+      '<label class="campo"><span>De</span><select id="mv-de" onchange="App.mvDisp()">' + opcionesSobre(mon, desde, true) + '</select></label>' +
       '<label class="campo"><span>A</span><select id="mv-a">' + opcionesSobre(mon, sobreTarjetas() && desde !== sobreTarjetas() ? sobreTarjetas() : null, true) + '</select></label>' +
       '<label class="campo"><span>Monto</span><input id="mv-monto" data-dinero inputmode="decimal" placeholder="0"></label>' +
       '<label class="campo"><span>Nota</span><input id="mv-nota" placeholder="Opcional"></label>' +
       '<div class="acciones"><button class="btn" id="mv-ok" onclick="App.guardarMover()">Mover</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>');
+    mvDisp();
   }
+  /** v2.24.0 (#80): "Disponible en el sobre" arriba + botón Todo (llena el monto con el saldo completo) */
+  function lineaDisponible(s, accionTodo) {
+    if (!s) return '';
+    var hay = s.saldo > 0.005;
+    return '<div class="caja disp-sobre" style="flex-direction:row;align-items:center;gap:10px;padding:10px 14px;margin-top:8px"><span style="flex:1"><span class="suave chico" style="display:block">Disponible en el sobre</span>' +
+      '<b style="font-size:20px" class="' + (s.saldo < 0 ? 'rojo' : '') + '">' + din(s.saldo, s.moneda) + '</b></span>' +
+      (accionTodo ? '<button class="btn sec chico" style="width:auto;padding:8px 16px" onclick="' + accionTodo + '"' + (hay ? '' : ' disabled') + '>Todo</button>' : '') + '</div>';
+  }
+  function montoInput(n) { return formatoMonto(String(Math.round(n * 100) / 100).replace('.', ',')); }
+  function smTodo() { var s = sobreInfo(SOB.nombre); if (!s || !$('sm-monto')) return; $('sm-monto').value = montoInput(s.saldo); smBoton(); }
+  function mvDisp() { var b = $('mv-disp'); if (!b) return; b.innerHTML = lineaDisponible(sobreInfo(val('mv-de')), 'App.mvTodo()'); }
+  function mvTodo() { var s = sobreInfo(val('mv-de')); if (s && $('mv-monto')) $('mv-monto').value = montoInput(s.saldo); }
   function guardarMover() {
     var de = val('mv-de'), a = val('mv-a'), monto = C.leerNumero(val('mv-monto'));
     if (de === a) return toast('Elegí dos sobres distintos.');
@@ -2708,7 +2722,7 @@ var App = (function () {
       (cero(s.saldo) ? '' : '<span class="naranja chico">Para archivarlo, el saldo tiene que estar en ' + din(0, s.moneda) + ' (pasalo a otro sobre primero).</span>') + '</div>');
   }
   function guardarSob(fila, asignadoFijo) {
-    var monto = asignadoFijo !== null && asignadoFijo !== undefined ? asignadoFijo : C.leerNumero(val('s-monto'));
+    var monto = asignadoFijo !== null && asignadoFijo !== undefined ? asignadoFijo : (String(val('s-monto')).trim() === '' ? 0 : C.leerNumero(val('s-monto')));   // v2.24.0 (#79): vacío = 0
     if (monto === null || monto < 0) return toast('Escribí un monto válido.');
     var saldo = C.leerNumero(val('s-saldo')) || 0, meta = $('s-meta') ? C.leerNumero(val('s-meta')) : null;
     var s = fila ? { fila: fila, asignado: monto, saldoInicial: saldo, meta: meta || '', tipo: val('s-tipo') }
@@ -3505,17 +3519,84 @@ var App = (function () {
     if (D) { guardarCache(JSON.stringify(D)); pintar(); }
   }
 
-  function formTasaCero(fila) {
+  function formTasaCero(fila, mesesSug) {
     var m = D.movimientos.filter(function (x) { return x.fila === fila; })[0];
+    if (!m) return toast('No encontré la compra.');
+    var nm = mesesSug || 6;
     var c = cuentaPorNombre(m.cuenta);
     var base = new Date(m.fecha);
     var primera = c && c.diaPago ? C.proximaFecha(c.diaPago, new Date(base.getFullYear(), base.getMonth(), base.getDate() + 1)) : C.sumarMeses(base, 1);
     abrir('<h2>Pasar a tasa cero</h2><div class="suave">' + esc(m.comercio) + ' · ' + din(m.monto, m.moneda) + '</div>' +
-      '<label class="campo"><span>¿En cuántos meses?</span><input id="t-meses" type="number" min="1" max="72" inputmode="numeric" value="6" oninput="App.cuotaTC(' + m.monto + ',\'' + m.moneda + '\')"></label>' +
-      '<div class="suave" id="t-cuota" style="margin-top:6px">Cuota: ' + txt(m.monto / 6, m.moneda) + ' por mes</div>' +
+      '<label class="campo"><span>¿En cuántos meses?</span><input id="t-meses" type="number" min="1" max="72" inputmode="numeric" value="' + nm + '" oninput="App.cuotaTC(' + m.monto + ',\'' + m.moneda + '\')"></label>' +
+      '<div class="suave" id="t-cuota" style="margin-top:6px">Cuota: ' + txt(m.monto / nm, m.moneda) + ' por mes</div>' +
       '<label class="campo"><span>Primera cuota (fecha de pago de la tarjeta)</span><input id="t-primera" type="date" value="' + localInput(primera.toISOString()) + '"></label>' +
       (c && c.diaCorte ? '<div class="suave chico">Cada cuota se carga a la tarjeta en el <b>corte</b> anterior a su fecha de pago (día ' + c.diaCorte + '), como en el estado de cuenta.</div>' : '') +
       '<div class="acciones"><button class="btn" id="t-ok" onclick="App.guardarTC(' + fila + ')">Pasar a tasa cero</button><button class="btn sec" onclick="App.formMovimiento(' + fila + ')">Volver</button></div>');
+  }
+  // ---- v2.24.0 (#82): el banco ya la pasó a cuotas cero interés (aviso de Credix) → pregunta en Para revisar
+  function tcBancoPend() {
+    var out = [], usadas = {};
+    (D && D.tcSugeridas || []).forEach(function (s) {
+      var t = new Date(s.fecha).getTime(), mon = s.moneda === 'USD' ? 'USD' : 'CRC';
+      var m = D.movimientos.filter(function (x) {
+        return x.fila > 0 && x.tipo === 'Gasto' && !usadas[x.fila] && (x.moneda === 'USD' ? 'USD' : 'CRC') === mon && Math.abs(x.monto - s.monto) < 0.01 && Math.abs(new Date(x.fecha).getTime() - t) <= 3 * 86400000;
+      })[0];
+      if (m) { usadas[m.fila] = 1; out.push({ s: s, m: m }); }
+    });
+    return out;
+  }
+  function rvTCNo(aut) {
+    srv('quitarTCSugerida', [aut], function () {
+      D.tcSugeridas = (D.tcSugeridas || []).filter(function (x) { return x.aut !== aut; });
+      guardarCache(JSON.stringify(D)); pintar(); toast('Listo: queda como compra normal.');
+    });
+  }
+  // ---- v2.24.0 (#82 C): ＋ Compra a tasa cero (sin tener que anotar antes el gasto)
+  function formNuevaTC() {
+    var tjs = tarjetasActivas(); if (!tjs.length) return toast('Primero agregá una tarjeta de crédito.');
+    var def = tjs.filter(function (c) { return /credix|tasa cero/i.test(c.nombre); })[0] || tjs[0];
+    abrir('<h2>＋ Compra a tasa cero</h2><div class="suave">Para cuando no llegó el correo. Se anota el gasto en la tarjeta y queda en cuotas.</div>' +
+      '<label class="campo"><span>Qué compraste</span><input id="nt-desc" placeholder="Ej. Celular"></label>' +
+      '<label class="campo"><span>Tarjeta</span><select id="nt-tj" onchange="App.ntPrimera()">' + tjs.map(function (c) { return '<option' + (c === def ? ' selected' : '') + '>' + esc(c.nombre) + '</option>'; }).join('') + '</select></label>' +
+      '<div class="dos"><label class="campo"><span>Monto</span><input id="nt-monto" data-dinero inputmode="decimal" placeholder="0" oninput="App.ntCuota()"></label>' +
+      '<label class="campo"><span>Moneda</span><select id="nt-mon" onchange="App.ntCuota()"><option value="CRC">Colones ₡</option><option value="USD">Dólares $</option></select></label></div>' +
+      '<div class="dos"><label class="campo"><span>Fecha de compra</span><input id="nt-fecha" type="date" value="' + localInput(hoy.toISOString()) + '" onchange="App.ntPrimera()"></label>' +
+      '<label class="campo"><span>Meses</span><input id="nt-meses" type="number" min="1" max="72" inputmode="numeric" value="24" oninput="App.ntCuota()"></label></div>' +
+      '<div class="suave" id="nt-cuota"></div>' +
+      '<label class="campo"><span>Primera cuota (fecha de pago de la tarjeta)</span><input id="nt-primera" type="date"></label>' +
+      '<div class="acciones"><button class="btn" id="nt-ok" onclick="App.guardarNuevaTC()">Guardar</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>');
+    ntPrimera(); ntCuota();
+  }
+  function ntPrimera() {
+    var c = cuentaPorNombre(val('nt-tj')), f = desdeInput(val('nt-fecha')), base = f ? new Date(f) : hoy;
+    var p = c && c.diaPago ? C.proximaFecha(c.diaPago, new Date(base.getFullYear(), base.getMonth(), base.getDate() + 1)) : C.sumarMeses(base, 1);
+    if ($('nt-primera')) $('nt-primera').value = localInput(p.toISOString());
+  }
+  function ntCuota() { var m = C.leerNumero(val('nt-monto')), n = parseInt(val('nt-meses'), 10); if ($('nt-cuota')) $('nt-cuota').textContent = m > 0 && n > 0 ? 'Cuota: ' + txt(m / n, val('nt-mon')) + ' por mes' : ''; }
+  function guardarNuevaTC() {
+    var monto = C.leerNumero(val('nt-monto')), n = parseInt(val('nt-meses'), 10), f = desdeInput(val('nt-fecha')), p = desdeInput(val('nt-primera'));
+    var desc = val('nt-desc').trim();
+    if (!desc) return toast('Escribí qué compraste.');
+    if (!(monto > 0)) return toast('Escribí el monto.');
+    if (!(n > 0) || !f || !p) return toast('Revisá los meses y las fechas.');
+    var m = { fecha: f, comercio: desc, monto: monto, moneda: val('nt-mon'), cuenta: val('nt-tj') };
+    srv('nuevaTasaCero', [m, n, p], function () { listo('✅ ' + desc + ' en ' + n + ' cuotas de ' + txt(monto / n, m.moneda)); }, $('nt-ok'));
+  }
+  // ---- v2.24.0 (#82): releer los avisos de un banco desde una fecha (para uno que no se anotó o un banco recién agregado)
+  function formReleer() {
+    var l = (bancosCfg() || []).filter(function (b) { return b.activo && !b.pendiente; }), vistos = {}, nombres = [];
+    l.forEach(function (b) { var n = String(b.nombre || '').split(/\s*[·(]/)[0].trim(); if (n && !vistos[n.toLowerCase()]) { vistos[n.toLowerCase()] = 1; nombres.push(n); } });
+    if (!nombres.length) return toast('No hay bancos activos.');
+    var d = new Date(hoy.getTime() - 3 * 86400000);
+    abrir('<h2>↻ Releer correos de un banco</h2><div class="suave">Vuelve a leer los avisos de ese banco desde la fecha que elijás. Lo que ya estaba anotado no se repite.</div>' +
+      '<label class="campo"><span>Banco</span><select id="rl-banco">' + nombres.map(function (n) { return '<option' + (/credix/i.test(n) ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="campo"><span>Desde</span><input id="rl-desde" type="date" value="' + localInput(d.toISOString()) + '"></label>' +
+      '<div class="acciones"><button class="btn" id="rl-ok" onclick="App.releer()">Releer</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>');
+  }
+  function releer() {
+    var f = val('rl-desde'); if (!f) return toast('Elegí la fecha.');
+    var desde = new Date(f + 'T00:00:00').toISOString();
+    srv('releerCorreos', [val('rl-banco'), desde], function (msg) { cerrar(); toast('✅ ' + msg, 7000); cargar(); }, $('rl-ok'));
   }
   function cuotaTC(monto, moneda) { var n = parseInt(val('t-meses'), 10); $('t-cuota').textContent = n > 0 ? 'Cuota: ' + txt(monto / n, moneda) + ' por mes' : ''; }
   function guardarTC(fila) {
@@ -4460,7 +4541,14 @@ var App = (function () {
     abrir('<h2>Anotar la TBP</h2><div class="suave">La TBP del día 7 se usa en la cuota que vence el 7 del mes siguiente.</div>' +
       '<label class="campo"><span>Fecha (día 7)</span><input id="b-fecha" type="date" value="' + localInput(f.toISOString()) + '"></label>' +
       '<label class="campo"><span>TBP (%)</span><input id="b-tbp" inputmode="decimal" placeholder="3,56"></label>' +
-      '<div class="acciones"><button class="btn" id="b-ok" onclick="App.guardarTBP()">Guardar</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>');
+      '<div class="acciones"><button class="btn" id="b-ok" onclick="App.guardarTBP()">Guardar</button>' +
+      '<button class="btn sec" id="b-bccr" onclick="App.traerTBP()">⬇ Traer del Banco Central</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>' +
+      '<div class="suave chico">Del 7 al 12 de cada mes el servidor la trae solo (con tu token del BCCR).</div>');
+  }
+  /** v2.24.0 (#81): la TBP del día 7 desde el API del BCCR */
+  function traerTBP() {
+    var f = desdeInput(val('b-fecha')) || new Date().toISOString();
+    srv('traerTBP', [f], function (r) { listo('✅ TBP del ' + fechaCorta(r.fecha) + ': ' + C.pct(r.tbp) + ' · tasa ' + C.pct(r.tbp + 0.03)); }, $('b-bccr'));
   }
   function guardarTBP() {
     var t = C.leerNumero(val('b-tbp')), f = desdeInput(val('b-fecha'));
@@ -4953,6 +5041,7 @@ var App = (function () {
     h += grupo('co', '📧', '#5B8DEF', 'Correos de los bancos', esc(AJ.bancos.join(', ') || 'Ninguno') + ' + SINPE',
       opcion('recargar', 'Revisar correos ahora', ult ? 'Última revisión: ' + fechaCorta(ult.toISOString()) + ' ' + hora(ult.toISOString()) : 'Todavía no se ha revisado', '', 'App.revisarCorreos(this)') +
       opcion('recargar', 'Revisar correos cada', (AJ.minutosCorreos || 15) + ' minutos · además revisa cada vez que abrís la app', '<span class="flecha">›</span>', 'App.formMinutosCorreos()') +   // v2.20.0 (#76)
+      opcion('recargar', 'Releer correos de un banco', 'Para un aviso que no se anotó (ej. un banco recién agregado)', '<span class="flecha">›</span>', 'App.formReleer()') +   // v2.24.0 (#82)
       opcion('sobre', 'Bancos que se leen', (bancosCfg() ? bancosCfg().length + ' banco' + (bancosCfg().length === 1 ? '' : 's') + ' · ' : '') + esc(AJ.bancos.join(', ') || 'Ninguno') + ' · agregar y pausar', '<span class="flecha">›</span>', 'App.formBancos()') +
       opcion('correo', 'Sacar de la bandeja lo que la app ya leyó', 'Quedan leídos en Gmail → Finanzas › Procesado. Los que no entiende siguen en la bandeja.', interruptor('aj-bandeja', PREFS().bandejaLimpia !== false, 'App.bandejaLimpia(this.checked)', 'Sacar de la bandeja lo leído')));
     h += grupo('sa', '💰', '#3DD68C', 'Salario', resumenSalario(), opcion('sobre', 'Tu salario', 'Monto, cuenta y fechas de pago (bisemanal, quincenal…)', '<span class="flecha">›</span>', 'App.formSalario()'));
@@ -7894,10 +7983,11 @@ var App = (function () {
     var repFila = {};
     cobrosRepetidos().forEach(function (p) { if (ajFila[p.a.fila] || ajFila[p.b.fila]) return; repFila[p.a.fila] = repFila[p.b.fila] = 1; accion.push({ tipo: 'repetido', mov: p.b, a: p.a }); });
     var ivaFila = {}; preguntasIVA().forEach(function (m) { if (ajFila[m.fila]) return; ivaFila[m.fila] = 1; accion.push({ tipo: 'iva', mov: m }); });
+    var tcFila = {}; tcBancoPend().forEach(function (x) { if (ajFila[x.m.fila] || ivaFila[x.m.fila]) return; tcFila[x.m.fila] = 1; accion.push({ tipo: 'tcbanco', mov: x.m, s: x.s }); });   // v2.24.0 (#82)
     var confirmar = D.movimientos.filter(function (m) { return m.fila > 0 && m.fecha && new Date(m.fecha).getTime() >= lim && porConfirmar(m); });
     var confFila = {}; confirmar.forEach(function (m) { confFila[m.fila] = 1; });
     nuevos.forEach(function (m) {
-      if (pendFila[m.fila] || soFila[m.fila] || ivaFila[m.fila] || ajFila[m.fila] || inFila[m.fila] || repFila[m.fila]) return;
+      if (pendFila[m.fila] || soFila[m.fila] || ivaFila[m.fila] || ajFila[m.fila] || inFila[m.fila] || repFila[m.fila] || tcFila[m.fila]) return;
       if (transferenciaDudosa(m)) accion.push({ tipo: 'direccion', mov: m });
       else if (m.tipo === 'Gasto' && !m.categoria && !m.para && !C.esFamilia(m) && !/@/.test(m.viaje || '')) accion.push({ tipo: 'categoria', mov: m });
       else if (!confFila[m.fila]) listos.push(m);
@@ -8041,6 +8131,10 @@ var App = (function () {
         } else if (a.tipo === 'iva') {
           cuerpo = '<div class="rev-q">' + (esCobroDolares(m) ? 'Llegó en dólares' + (/cobro original/i.test(m.nota || '') ? ' (lo pasé a colones)' : '') + '. ' : 'Es un servicio del exterior. ') + '¿El banco le cobra el IVA aparte?</div><div class="chips">' +
             chipRev('🧾 Sí, IVA 13% aparte', 'App.rvIVA(' + f + ',1)', false) + chipRev('No', 'App.rvIVA(' + f + ',0)', false) + '</div><div class="suave chico">Se recuerda para «' + esc(nombreBonito(m.comercio)) + '».</div>';
+        } else if (a.tipo === 'tcbanco') {   // v2.24.0 (#82)
+          cuerpo = '<div class="rev-q">' + esc(a.s.banco || 'El banco') + ' la pasó a <b>' + a.s.meses + ' cuotas cero interés</b>. ¿La paso a tasa cero?</div><div class="chips">' +
+            chipRev('💳 Sí, a ' + a.s.meses + ' meses', 'App.formTasaCero(' + f + ',' + a.s.meses + ')', true) + chipRev('No, es una compra normal', 'App.rvTCNo(\'' + q(a.s.aut) + '\')') + '</div>' +
+            '<div class="suave chico">Cuota de ' + txt(m.monto / a.s.meses, m.moneda) + ' por mes. Revisá la fecha de la primera cuota con tu estado de cuenta.</div>';
         } else if (a.tipo === 'direccion') {
           cuerpo = '<div class="rev-q">¿Esta plata entró o salió de ' + esc(m.cuenta || 'la cuenta') + '?</div><div class="chips">' +
             chipRev('↓ Entró', 'App.rvDireccion(' + f + ',1)', false) + chipRev('↑ Salió', 'App.rvDireccion(' + f + ',0)', false) + chipRev('Era otra cosa…', 'App.formMovimiento(' + f + ')') + '</div>';
@@ -8458,7 +8552,7 @@ var App = (function () {
       chipRev('Solo dejarlo disponible', 'App.formSacarMeter(-1,\'disponible\',\'\')', !SM.para) + '</div>';
     var selS = '<select id="sm-sobre">' + otrosS.map(function (x) { return '<option value="' + esc(x.nombre) + '">' + esc(nomSobre(x.nombre)) + ' · ' + txt(x.saldo, x.moneda) + '</option>'; }).join('') + '</select>';
     var selM = '<select id="sm-mov" onchange="App.smMov()">' + pend.map(function (p) { return '<option value="' + p.mov.fila + '">' + esc((nombreBonito(p.mov.comercio) || p.mov.tipo) + ' · ' + fechaCorta(p.mov.fecha).replace(/ \d{4}$/, '') + ' · ' + txt(p.falta, mon)) + '</option>'; }).join('') + '</select>';
-    var h = '<h2>' + (dir < 0 ? '📤 Sacar de' : '📥 Meter a') + ' «' + esc(nomSobre(s.nombre)) + '»</h2><div class="suave">' + (dir < 0 ? 'Igual que en la app del banco: sale del sobre y queda disponible en ' + esc(cuentaPrincipal() || 'la cuenta') + '.' : 'Igual que en la app del banco: sale del disponible y queda en el sobre.') + '</div>' +
+    var h = '<h2>' + (dir < 0 ? '📤 Sacar de' : '📥 Meter a') + ' «' + esc(nomSobre(s.nombre)) + '»</h2>' + lineaDisponible(s, dir < 0 ? 'App.smTodo()' : '') + '<div class="suave">' + (dir < 0 ? 'Igual que en la app del banco: sale del sobre y queda disponible en ' + esc(cuentaPrincipal() || 'la cuenta') + '.' : 'Igual que en la app del banco: sale del disponible y queda en el sobre.') + '</div>' +
       '<label class="campo"><span>Monto</span><input id="sm-monto" class="monto" data-dinero inputmode="decimal" placeholder="0" value="' + esc(montoPrev) + '" oninput="App.smBoton()"></label>' +
       (dir < 0 ? bloque('disponible', '🪙 Al disponible', '¿Para qué es? (opcional: así se une solo cuando llegue el pago o la transferencia)', chipsPara) +
           bloque('sobre', '⇄ A otro sobre', 'Mover de este sobre a otro', selS, !otrosS.length)
@@ -8648,7 +8742,8 @@ var App = (function () {
     formMovimiento: formMovimiento, monedaDeCuenta: monedaDeCuenta, guardarMov: guardarMov, borrarMov: borrarMov, negCambiar: negCambiar, negEfectivo: negEfectivo, negIgual: negIgual, pintarQuedaForm: pintarQuedaForm,
     formTasaCero: formTasaCero, cuotaTC: cuotaTC, guardarTC: guardarTC,
     formCuenta: formCuenta, guardarCta: guardarCta, formSobre: formSobre, guardarSob: guardarSob,
-    formPago: formPago, guardarPago: guardarPago, formTBP: formTBP, guardarTBP: guardarTBP,
+    formPago: formPago, guardarPago: guardarPago, formTBP: formTBP, guardarTBP: guardarTBP, traerTBP: traerTBP,
+    smTodo: smTodo, mvDisp: mvDisp, mvTodo: mvTodo, rvTCNo: rvTCNo, formNuevaTC: formNuevaTC, ntPrimera: ntPrimera, ntCuota: ntCuota, guardarNuevaTC: guardarNuevaTC, formReleer: formReleer, releer: releer,   // v2.24.0
     revisarCorreos: revisarCorreos,
     verNuevas: verNuevas, cerrarNuevas: cerrarNuevas,
     formBancos: formBancos, formBanco: formBanco, guardarBancoApp: guardarBancoApp, bancoActivo: bancoActivo, quitarBancoApp: quitarBancoApp,

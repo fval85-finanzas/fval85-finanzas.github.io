@@ -497,11 +497,51 @@ function parsearBACNotificacion(texto) {
 }
 
 /**
+ * v2.24.0 (#82) · Credix. Llegan dos correos por compra:
+ *  1) "Notificación de transacción en su tarjeta Credix" (informacion@): Comercio, Fecha dd/mm/aaaa, Hora, Tarjeta XXXX…1234, Moneda COLONES/DÓLARES, Monto 612350,00 → Gasto.
+ *  2) "Hemos procesado su compra" (info@): Tipo "COMPRA 24 cuotas cero interés", Importe CRC 612,350.00, Autorización → no es otra compra:
+ *     si trae cuotas cero interés, queda como sugerencia { tcBanco } para pasarla a tasa cero (se confirma en la app).
+ */
+function parsearCredix(texto) {
+  var t = limpioDavi_(texto);
+  var ET = '(?=\\s+(?:Comercio|Fecha|Hora|Marca|Tarjeta|Moneda|Monto|Cuenta|Tipo|Importe|Autorizaci[oó]n|Recuerde|Si usted|Agradecemos)\\b|\\s*$)';
+  function campo(n) { var m = t.match(new RegExp('\\b' + n + '\\s*:\\s*(.+?)' + ET)); return m ? m[1].trim() : ''; }   // con mayúscula: "en su tarjeta:" no es el campo Tarjeta
+  function fechaDe(f, h) {
+    var a = f.match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})/); if (!a) return null;
+    var b = (h || '').match(/(\d{1,2}):(\d{2})/) || [0, 0, 0];
+    return crearFechaCR(a[3].length === 2 ? 2000 + +a[3] : +a[3], +a[2] - 1, +a[1], +b[1], +b[2]);
+  }
+  if (/se registr[oó] una compra en su tarjeta|Notificaci[oó]n de transacci[oó]n en su tarjeta/i.test(t)) {
+    var com = campo('Comercio'), f = fechaDe(campo('Fecha'), campo('Hora')), u4 = campo('Tarjeta').match(/(\d{4})\s*$/);
+    var mon = campo('Moneda'), mt = campo('Monto');
+    var monto = mt ? convertirNumero(mt.replace(/[^\d.,]/g, '')) : null;
+    if (!com || !f || !u4 || !monto) return null;
+    var moneda = identificarMoneda(mon + ' ' + mt) || 'CRC';
+    return [{ fecha: f.toISOString(), comercio: com, monto: monto, moneda: moneda, tipo: 'gasto', ultimos4: u4[1],
+      autorizacion: 'CRX-' + claveFechaCR_(f) + '-' + Math.round(monto * 100), banco: 'Credix', origen: 'correo' }];
+  }
+  if (/se ha procesado el siguiente movimiento|Hemos procesado su compra/i.test(t)) {
+    var tipo = campo('Tipo'), imp = campo('Importe'), aut = campo('Autorizaci[oó]n').replace(/\s/g, '');
+    var mi = imp.match(/(USD|CRC|US\$|\$|₡|¢)?\s*([\d.,]*\d)/i);
+    var cuotas = tipo.match(/(\d{1,2})\s*cuot\w*\s*cero\s*inter/i);
+    if (!cuotas) return [];   // compra normal: ya llegó en el otro aviso
+    if (!mi) return null;
+    var fp = fechaDe(campo('Fecha'), campo('Hora'));
+    return [{ tcBanco: true, meses: +cuotas[1], monto: convertirNumero(mi[2]), moneda: identificarMoneda(mi[1] || imp) || 'CRC',
+      fecha: (fp || new Date()).toISOString(), aut: 'CRX-' + (aut || claveFechaCR_(fp || new Date())), banco: 'Credix' }];
+  }
+  return null;
+}
+/** aaaammddhhmm en hora de Costa Rica (sin depender de Utilities, para las pruebas) */
+function claveFechaCR_(d) { var x = new Date(d.getTime() - 6 * 3600000); var p = function (n) { return (n < 10 ? '0' : '') + n; }; return x.getUTCFullYear() + p(x.getUTCMonth() + 1) + p(x.getUTCDate()) + p(x.getUTCHours()) + p(x.getUTCMinutes()); }
+
+/**
  * Despacha el correo de un banco al lector que corresponde.
  * Devuelve una lista de transacciones (vacía = correo entendido pero sin nada que anotar) o null si no se pudo leer.
  */
 function parsearCorreoBanco(texto, html, fechaCorreo, banco) {
   var todo = String(texto || '') + '\n' + textoDeHtml_(html);
+  if (/credix/i.test(banco || '') || /Credix/.test(todo) && /(se registr[oó] una compra en su tarjeta|se ha procesado el siguiente movimiento)/i.test(todo)) { var cx = parsearCredix(texto) || parsearCredix(textoDeHtml_(html)); if (cx || /credix/i.test(banco || '')) return cx; }   // v2.24.0 (#82)
   if (/Tipo de Transacci[oó]n/i.test(todo) && /Comercio/i.test(todo)) { var bac = parsearBACNotificacion(texto) || parsearBACNotificacion(textoDeHtml_(html)); if (bac) return bac; }   // v2.10.6
   if (/Detalle de Transacciones/i.test(todo)) { var r = parsearBCRTabla(texto, html); if (r) return r; }
   if (/pago de servicios/i.test(todo)) { var s = parsearDavibankServicio(texto, fechaCorreo) || parsearDavibankServicio(textoDeHtml_(html), fechaCorreo); if (s) return s; }
@@ -516,7 +556,7 @@ function parsearCorreoBanco(texto, html, fechaCorreo, banco) {
 
 // Permite usar este archivo en las pruebas (Node). Apps Script lo ignora.
 if (typeof module !== 'undefined') {
-  module.exports = { parsearCorreo: parsearCorreo, convertirNumero: convertirNumero, extraerMonto: extraerMonto };
+  module.exports = { parsearCredix: parsearCredix, parsearCorreoBanco: parsearCorreoBanco, parsearCorreo: parsearCorreo, convertirNumero: convertirNumero, extraerMonto: extraerMonto };
 }
 
 
@@ -930,7 +970,7 @@ function datosRapidos_() {
   if (c) {
     try {
       var meta = JSON.parse(c.get('DATOS_META') || 'null');
-      if (meta && meta.marca === marca && meta.n > 0) {
+      if (meta && meta.marca === marca && meta.n > 0 && meta.v === verDatos_()) {   // v2.24.0: una versión nueva del servidor arma de nuevo
         var claves = []; for (var i = 0; i < meta.n; i++) claves.push('DATOS_' + i);
         var trozos = c.getAll(claves), s = '';
         for (i = 0; i < meta.n; i++) { if (trozos['DATOS_' + i] == null) { s = null; break; } s += trozos['DATOS_' + i]; }
@@ -942,12 +982,13 @@ function datosRapidos_() {
   if (c) guardarDatosCache_(c, json, marca);
   return frescoDatos_(json);
 }
+function verDatos_() { return typeof VERSION_APP !== 'undefined' ? VERSION_APP : ''; }
 function guardarDatosCache_(c, json, marca) {
   try {
     var n = Math.ceil(json.length / DATOS_TROZO_); if (!n || n > 200) return;
     var o = {}; for (var i = 0; i < n; i++) o['DATOS_' + i] = json.substr(i * DATOS_TROZO_, DATOS_TROZO_);
     c.putAll(o, 21600);
-    c.put('DATOS_META', JSON.stringify({ marca: marca, n: n, largo: json.length }), 21600);
+    c.put('DATOS_META', JSON.stringify({ marca: marca, n: n, largo: json.length, v: verDatos_() }), 21600);
   } catch (e) { console.log('Guardar caché de datos: ' + e); }
 }
 /** Pone "hoy" y los ajustes del momento en los datos armados */
@@ -1029,6 +1070,7 @@ function obtenerDatos_(paraCache) {
     recurrentes: (function () { try { return leerRecurrentes_(); } catch (e) { return []; } })(),   // v2.14 (#58e)
     viajes: leerViajes_(),
     sobresDesde: PropertiesService.getScriptProperties().getProperty('SOBRES_DESDE'),
+    tcSugeridas: tcSugeridas_(),   // v2.24.0 (#82): compras que el banco pasó a cuotas cero interés (Credix)
     ultimaRevision: PropertiesService.getScriptProperties().getProperty('ULTIMA_REVISION')
   });
 }
@@ -1339,6 +1381,15 @@ function pasarATasaCero_(fila, control, meses, primeraCuotaIso) {
     });
     return true;
   });
+}
+
+/** v2.24.0 (#82 C): "＋ Compra a tasa cero" sin que exista el gasto: lo anota y lo pasa a tasa cero de una vez */
+function nuevaTasaCero_(m, meses, primeraCuotaIso) {
+  if (!(Number(m.monto) > 0) || !m.cuenta) throw new Error('Faltan el monto o la tarjeta.');
+  if (!(Number(meses) > 0)) throw new Error('Revisá los meses.');
+  var fila = guardarMovimiento_({ fecha: m.fecha, comercio: m.comercio || 'Compra tasa cero', monto: Number(m.monto), moneda: m.moneda || 'CRC', tipo: 'Gasto', cuenta: m.cuenta, categoria: m.categoria || '', origen: 'Manual', nota: m.nota || '' });
+  pasarATasaCero_(fila, { monto: Number(m.monto) }, meses, primeraCuotaIso);
+  return fila;
 }
 
 // ---------------------------------------------------------------------
@@ -1941,7 +1992,7 @@ function repararFormulasFila_(h, fila, cols, escritas) {
 }
 
 /** Anota la TBP del día 7. */
-function registrarTBP_(fechaIso, tbp) {
+function registrarTBP_(fechaIso, tbp, fuente) {
   return conBloqueo_(function () {
     var t = leerTabla_('Tasas BCCR', 'Fecha de la TBP (día 7)');
     var f = fechaDe_(fechaIso);
@@ -1951,7 +2002,7 @@ function registrarTBP_(fechaIso, tbp) {
     })[0];
     var fila = existente ? existente._fila : primeraFilaVacia_(t.hoja, t.filaEnc, t.cols['Fecha de la TBP (día 7)']);
     escribirFila_(t.hoja, fila, t.cols, {
-      'Fecha de la TBP (día 7)': f, 'TBP': Number(tbp), 'Fuente': 'Anotada desde la app'
+      'Fecha de la TBP (día 7)': f, 'TBP': Number(tbp), 'Fuente': fuente || 'Anotada desde la app'
     });
     return fila;
   });
@@ -2291,8 +2342,9 @@ function textoAdjuntos_(msg) {
 /**
  * Lee todo y devuelve lo que guardaría. Si `guardar` es true, lo guarda.
  */
-function leerCorreos_(guardar) {
-  var desde = desdeCuando_();
+function leerCorreos_(guardar, op) {
+  op = op || {};   // v2.24.0 (#82): { desde: Date, solo: 'credix' } → releer un solo banco desde una fecha
+  var desde = op.desde || desdeCuando_(), solo = op.solo ? String(op.solo).toLowerCase() : '';
   var resumen = { compras: 0, pagos: 0, duplicados: 0, revisar: 0, detalle: [], nuevos: [] };
 
   var mov = leerTabla_('Movimientos', 'Fecha');
@@ -2386,6 +2438,16 @@ function leerCorreos_(guardar) {
     }
   }
   var hilosOk = {}, hilosMal = {};
+  /** v2.24.0 (#82): "COMPRA 24 cuotas cero interés" → sugerencia para pasarla a tasa cero (la app pregunta) */
+  function sugerirTC(tx, etiquetaBanco) {
+    var l = tcSugeridasTodas_();
+    if (l.some(function (x) { return x.aut === tx.aut; })) { resumen.duplicados++; return; }
+    resumen.sugeridas = (resumen.sugeridas || 0) + 1;
+    resumen.detalle.push('💳 [' + etiquetaBanco + '] ' + tx.monto + ' ' + tx.moneda + ' · el banco la pasó a ' + tx.meses + ' cuotas cero interés · se pregunta en la app');
+    if (!guardar) return;
+    l.push({ aut: tx.aut, monto: tx.monto, moneda: tx.moneda, fecha: tx.fecha, meses: tx.meses, banco: tx.banco || etiquetaBanco });
+    props_().setProperty('TC_SUGERIDAS', JSON.stringify(l.slice(-30)));
+  }
   /** v2.10.2: estados de cuenta → la app no los toca (se quedan en la bandeja como recordatorio); solo les quita "Revisar" si lo tenían */
   function dejarEnBandeja(x, quien) {
     resumen.detalle.push('📄 [' + quien + '] Estado de cuenta: se queda en la bandeja (no se anota): ' + x.msg.getSubject());
@@ -2405,6 +2467,7 @@ function leerCorreos_(guardar) {
   if (!bancos.some(function (b) { return b.correo.toLowerCase() === BAC_CORREO.toLowerCase(); })) bancos.push({ nombre: 'BAC', correo: BAC_CORREO, soloFamilia: true });
   /** v2.10.6: reenviado automático (Gmail deja el remitente del banco y agrega X-Forwarded-For) → es de otra persona */
   function esReenviado(msg) { try { return !!(msg.getHeader && (msg.getHeader('X-Forwarded-For') || msg.getHeader('X-Forwarded-To'))); } catch (e) { return false; } }
+  if (solo) bancos = bancos.filter(function (b) { return String(b.nombre).toLowerCase().indexOf(solo) >= 0; });
   bancos.forEach(function (banco) {
     buscarMensajes_('from:' + banco.correo, desde).forEach(function (x) {
       vistosMsg[x.msg.getId()] = true;
@@ -2428,6 +2491,7 @@ function leerCorreos_(guardar) {
         return;
       }
       lista.forEach(function (tx) {
+        if (tx.tcBanco) return sugerirTC(tx, banco.nombre);   // v2.24.0 (#82): el banco la pasó a cuotas cero interés
         if (tx.esServicio && !tx.cuentaNombre) tx.cuentaNombre = tarjetaDeBanco_(cuentas, banco.nombre);
         if (tx.esSINPE) tx.cuentaNombre = cuentaSINPE_(cuentas);
         if (!tx.fecha) tx.fecha = x.msg.getDate().toISOString();
@@ -2438,6 +2502,7 @@ function leerCorreos_(guardar) {
   });
 
   // ---- v2.10.6: reenviados a mano (el remitente es la persona, el correo del banco va en el texto) → solo tarjetas de la familia ----
+  if (solo) return terminarLectura();
   if (Object.keys(familia).length) {
     bancos.forEach(function (banco) {
       buscarMensajes_('"' + banco.correo + '" -from:' + banco.correo, desde).forEach(function (x) {
@@ -2517,14 +2582,17 @@ function leerCorreos_(guardar) {
     marcar(x, true);
   });
 
-  // v2.10.1: bandeja limpia → lo leído sale de la bandeja de entrada y queda leído (lo que no entendió se queda)
-  if (guardar && (prefs_().bandejaLimpia !== false)) {
-    Object.keys(hilosOk).forEach(function (id) {
-      if (hilosMal[id]) return;
-      try { hilosOk[id].markRead(); hilosOk[id].moveToArchive(); resumen.archivados = (resumen.archivados || 0) + 1; } catch (e) { console.log('Archivar: ' + e); }
-    });
+  return terminarLectura();
+  function terminarLectura() {
+    // v2.10.1: bandeja limpia → lo leído sale de la bandeja de entrada y queda leído (lo que no entendió se queda)
+    if (guardar && (prefs_().bandejaLimpia !== false)) {
+      Object.keys(hilosOk).forEach(function (id) {
+        if (hilosMal[id]) return;
+        try { hilosOk[id].markRead(); hilosOk[id].moveToArchive(); resumen.archivados = (resumen.archivados || 0) + 1; } catch (e) { console.log('Archivar: ' + e); }
+      });
+    }
+    return resumen;
   }
-  return resumen;
 }
 
 /** Lo que corre solo cada 15 minutos. */
@@ -2536,9 +2604,10 @@ function procesarCorreos() {
     var r = leerCorreos_(true);
     // avisos de viaje y columnas de Sobres: solo si entró algo nuevo (así el botón "Correos" responde rápido)
     if (r.compras + r.pagos > 0) { try { tareasDespuesDeLeer_(); } catch (e) { console.log('Después de leer: ' + e); } }
-    if (r.compras + r.pagos + r.revisar + (r.unidas || 0) > 0) marcarCambio_();   // v2.14 · v2.17: también si se unió una manual
+    if (r.compras + r.pagos + r.revisar + (r.unidas || 0) + (r.sugeridas || 0) > 0) marcarCambio_();   // v2.14 · v2.17: también si se unió una manual · v2.24: sugerencias de tasa cero
     try { enviarPushCompras_(r.nuevos); } catch (e) { console.log('Aviso push: ' + e); }   // v2.22.0 (#78 A)
-    if (r.compras + r.pagos + r.revisar + (r.unidas || 0) > 0) precalentarDatos_();   // v2.23.0 (#78 B): al abrir la app ya están armados
+    try { tbpAutomatica_(); } catch (e) { console.log('TBP: ' + e); }   // v2.24.0 (#81): del 7 al 9, la TBP del BCCR se anota sola
+    if (r.compras + r.pagos + r.revisar + (r.unidas || 0) + (r.sugeridas || 0) > 0) precalentarDatos_();   // v2.23.0 (#78 B): al abrir la app ya están armados
     PropertiesService.getScriptProperties().setProperty('REVISION_APP', String(inicio));
     // La próxima vez revisa desde 10 min antes (por si un correo llegó tarde; no se duplica)
     PropertiesService.getScriptProperties().setProperty('ULTIMA_REVISION', String(inicio - 10 * 60 * 1000));
@@ -2708,6 +2777,106 @@ function buscarIVAEstimado_(mov, fila, unidas) {
 
 
 // =====================================================================
+// v2.24.0 (#82) · Compras que el banco pasó a cuotas cero interés (Credix) y releer un banco
+// =====================================================================
+function tcSugeridasTodas_() { try { return JSON.parse(props_().getProperty('TC_SUGERIDAS') || '[]'); } catch (e) { return []; } }
+/** Las de los últimos 60 días (la app busca su compra y pregunta) */
+function tcSugeridas_() {
+  var lim = Date.now() - 60 * 86400000;
+  return tcSugeridasTodas_().filter(function (x) { return new Date(x.fecha).getTime() >= lim && !x.no; });
+}
+/** "No, es una compra normal" → no se vuelve a preguntar */
+function quitarTCSugerida_(aut) {
+  var l = tcSugeridasTodas_();
+  l.forEach(function (x) { if (x.aut === aut) x.no = true; });
+  props_().setProperty('TC_SUGERIDAS', JSON.stringify(l));
+  return true;
+}
+/** Botón "Releer correos de un banco": vuelve a leer los avisos de ese banco desde una fecha (no duplica lo que ya estaba) */
+function releerCorreos_(banco, desdeIso) {
+  if (!banco) throw new Error('Elegí el banco.');
+  var desde = fechaDe_(desdeIso);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('El servidor está ocupado revisando correos. Probá en un minuto.');
+  try {
+    var r = leerCorreos_(true, { desde: desde, solo: banco });
+    if (r.compras + r.pagos > 0) { try { tareasDespuesDeLeer_(); } catch (e) { console.log('Después de leer: ' + e); } }
+    marcarCambio_();
+    try { enviarPushCompras_(r.nuevos); } catch (e) { console.log('Aviso push: ' + e); }
+    return 'Movimientos nuevos: ' + r.compras + (r.sugeridas ? ' · Para pasar a tasa cero: ' + r.sugeridas : '') +
+      ' · Ya estaban: ' + r.duplicados + (r.unidas ? ' · Unidas con las anotadas a mano: ' + r.unidas : '') + ' · No los entendí: ' + r.revisar;
+  } finally { lock.releaseLock(); }
+}
+
+// =====================================================================
+// v2.24.0 (#81) · TBP automática desde el API del BCCR (token en la propiedad TOKEN_BCCR, nunca en el código)
+// =====================================================================
+var TBP_CODIGO_BCCR = 423;
+var TBP_URL_BCCR = 'https://apim.bccr.fi.cr/SDDE/api/Bccr.GE.SDDE.Publico.Indicadores.API/indicadoresEconomicos/';
+function fmtBCCR_(d) { var x = new Date(d.getTime() - 6 * 3600000), p = function (n) { return (n < 10 ? '0' : '') + n; }; return x.getUTCFullYear() + '/' + p(x.getUTCMonth() + 1) + '/' + p(x.getUTCDate()); }
+/** Busca en la respuesta (sea cual sea su forma) pares fecha + valor y devuelve el del día pedido (o el último antes). Devuelve fracción: 3,56 % → 0.0356 */
+function valorTBP_(json, dia) {
+  var pares = [];
+  (function andar(o) {
+    if (!o || typeof o !== 'object') return;
+    if (Array.isArray(o)) { o.forEach(andar); return; }
+    var kf = Object.keys(o).filter(function (k) { return /fecha/i.test(k); })[0], kv = Object.keys(o).filter(function (k) { return /^valor|valor$|^value$/i.test(k); })[0];
+    if (kf && kv && o[kv] !== null && o[kv] !== '' && !isNaN(Number(String(o[kv]).replace(',', '.')))) {
+      var f = new Date(o[kf]); if (isNaN(f)) { var m = String(o[kf]).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) f = new Date(+m[3], +m[2] - 1, +m[1], 12); }
+      if (!isNaN(f)) pares.push({ f: f, v: Number(String(o[kv]).replace(',', '.')) });
+    }
+    Object.keys(o).forEach(function (k) { if (o[k] && typeof o[k] === 'object') andar(o[k]); });
+  })(json);
+  var fin = new Date(dia.getTime()); fin.setHours(23, 59, 59);
+  var antes = pares.filter(function (p) { return p.f <= fin; }).sort(function (a, b) { return b.f - a.f; });
+  if (!antes.length) return null;
+  var v = antes[0].v;
+  return v > 1 ? Math.round(v * 100) / 10000 : v;   // 3.56 → 0.0356
+}
+/** Trae la TBP del BCCR para un día (Date). Devuelve { tbp, crudo } o lanza error con lo que dijo el BCCR. */
+function tbpDelBCCR_(dia) {
+  var token = props_().getProperty('TOKEN_BCCR');
+  if (!token) throw new Error('Falta el token del BCCR (propiedad TOKEN_BCCR en Apps Script).');
+  var ini = new Date(dia.getTime() - 10 * 86400000);
+  var url = TBP_URL_BCCR + TBP_CODIGO_BCCR + '/series?fechaInicio=' + encodeURIComponent(fmtBCCR_(ini)) + '&fechaFin=' + encodeURIComponent(fmtBCCR_(dia)) + '&idioma=ES';
+  var r = UrlFetchApp.fetch(url, { method: 'get', headers: { Authorization: 'Bearer ' + token.trim(), Accept: 'application/json' }, muteHttpExceptions: true });
+  var cod = r.getResponseCode(), txt = r.getContentText() || '';
+  if (cod !== 200) throw new Error('El BCCR respondió ' + cod + (cod === 401 || cod === 403 ? ' (revisá el token)' : '') + ': ' + txt.slice(0, 160));
+  var j; try { j = JSON.parse(txt); } catch (e) { throw new Error('El BCCR no mandó datos legibles: ' + txt.slice(0, 160)); }
+  var v = valorTBP_(j, dia);
+  if (v === null) throw new Error('No encontré la TBP en la respuesta del BCCR: ' + txt.slice(0, 200));
+  return { tbp: v, crudo: txt.slice(0, 300) };
+}
+/** Botón de la app (Préstamo → TBP → Traer del BCCR): trae y anota la del día 7 del mes de `fechaIso` */
+function traerTBP_(fechaIso) {
+  var d = fechaIso ? fechaDe_(fechaIso) : new Date();
+  var dia = new Date(d.getFullYear(), d.getMonth(), 7, 12);
+  if (dia > new Date()) throw new Error('Todavía no es 7: la TBP de este mes sale el día 7.');
+  var r = tbpDelBCCR_(dia);
+  registrarTBP_(dia.toISOString(), r.tbp, 'BCCR (automático)');
+  marcarCambio_();
+  return { fecha: dia.toISOString(), tbp: r.tbp };
+}
+/** Del 7 al 12 de cada mes, si falta la TBP del mes, la trae sola (un intento por hora como máximo) */
+function tbpAutomatica_(ahora) {
+  var hoy = ahora || new Date();
+  if (hoy.getDate() < 7 || hoy.getDate() > 12 || !props_().getProperty('TOKEN_BCCR')) return false;
+  if (tbpDelMes_(hoy)) return false;
+  var ult = Number(props_().getProperty('TBP_INTENTO') || 0);
+  if (hoy.getTime() - ult < 3600000) return false;
+  props_().setProperty('TBP_INTENTO', String(hoy.getTime()));
+  traerTBP_(hoy.toISOString());
+  return true;
+}
+function tbpDelMes_(d) {
+  return leerTabla_('Tasas BCCR', 'Fecha de la TBP (día 7)').filas.some(function (r) {
+    var f = r['Fecha de la TBP (día 7)'];
+    return f && typeof f.getMonth === 'function' && f.getMonth() === d.getMonth() && f.getFullYear() === d.getFullYear() && num_(r['TBP']) !== null;
+  });
+}
+
+
+// =====================================================================
 // Ajustes
 // =====================================================================
 /**
@@ -2717,7 +2886,7 @@ function buscarIVAEstimado_(mov, fila, unidas) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.23.0';
+var VERSION_APP = '2.24.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -2754,6 +2923,10 @@ var API = {
   guardarSobre: function (s) { return guardarSobre_(s); },
   registrarPagoPrestamo: function (p) { return registrarPago_(p); },
   registrarTBP: function (f, t) { return registrarTBP_(f, t); },
+  traerTBP: function (f) { return traerTBP_(f); },   // v2.24.0 (#81)
+  releerCorreos: function (b, d) { return releerCorreos_(b, d); },   // v2.24.0 (#82)
+  quitarTCSugerida: function (a) { return quitarTCSugerida_(a); },
+  nuevaTasaCero: function (m, n, d) { return nuevaTasaCero_(m, n, d); },
   revisarCorreosAhora: function () { return revisarCorreosAhora_(); },
   // v2.14.0 (#58d–g, #59): más cosas desde la app
   guardarBanco: function (b) { return guardarBanco_(b); },
@@ -3054,6 +3227,7 @@ function avisosRecordatorio_() {
 
   var hoy = new Date();
   if (hoy.getDate() >= 7 && hoy.getDate() <= 9) {
+    try { tbpAutomatica_(); } catch (e) { console.log('TBP: ' + e); }   // v2.24.0 (#81)
     var tasas = leerTabla_('Tasas BCCR', 'Fecha de la TBP (día 7)').filas;
     var tiene = tasas.some(function (r) {
       var f = r['Fecha de la TBP (día 7)'];

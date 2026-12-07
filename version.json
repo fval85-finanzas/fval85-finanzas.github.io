@@ -1,8 +1,8 @@
 {
- "web": "2.23.0",
- "servidor": "2.23.0",
- "sha256": "131c18e0a8a8ad04f86fc69dac56cc5dfffa63cb47ea6530acb86d0a8117c310",
- "novedades": "La app abre más rápido: los datos quedan listos en el servidor\nPago del préstamo, tasa cero y saldos de fondos se ven al instante",
+ "web": "2.24.0",
+ "servidor": "2.24.0",
+ "sha256": "1033a3d20c9f8e55e09912b7c2686134089685b091c0dbcd7870bfd98b3d4148",
+ "novedades": "Saldo del sobre arriba y botón \"Todo\" al sacar o mover entre sobres\nLee los avisos de Credix y pregunta si pasar la compra a tasa cero\n\"＋ Compra\" en Tasa cero, la TBP se trae sola del Banco Central y crear sobre sin reparto",
  "manifiesto": {
   "timeZone": "America/Costa_Rica",
   "dependencies": {},
