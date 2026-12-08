@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.27.0';
+  var VERSION_WEB = '2.28.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -2300,15 +2300,21 @@ var App = (function () {
       '<div class="dos-campos"><label class="campo compacto"><span>Deuda en colones</span><input id="st-crc" data-dinero inputmode="decimal" value="' + r(dt.CRC) + '" placeholder="0"></label>' +
       '<label class="campo compacto"><span>Deuda en dólares</span><input id="st-usd" data-dinero inputmode="decimal" value="' + r(dt.USD) + '" placeholder="0"></label></div>' +
       '<label class="campo compacto"><span>¿A qué fecha?</span><input id="st-fecha" type="date" value="' + localInput() + '"></label>' +
-      '<div class="suave chico" style="margin-top:6px">Las compras y pagos del mismo día de la fecha ya deberían estar en ese saldo; se cuentan los de los días siguientes.</div>' +
+      '<div class="suave chico" style="margin-top:6px">Lo que ya tenés anotado ese día se considera incluido en el saldo; lo que anotes o llegue después (aunque sea hoy mismo) se suma solo.</div>' +
       '<div class="acciones"><button class="btn" id="st-ok" onclick="App.guardarSaldoTarjeta(' + fila + ')">Guardar saldo</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>');
   }
   function guardarSaldoTarjeta(fila) {
     var crc = C.leerNumero(val('st-crc')) || 0, usd = C.leerNumero(val('st-usd')) || 0, f = desdeInput(val('st-fecha'));
     if (!f) return toast('Elegí la fecha.');
     var c = D.cuentas.filter(function (x) { return x.fila === fila; })[0];
+    // v2.28.0 (#92): foto de lo anotado ese día en la tarjeta: lo que se anote o llegue después (aunque sea el mismo día) sí suma a la deuda
+    if (c) {
+      var foto = C.fotoTarjeta(D, c, new Date(f)), ci = {}; ci[c.nombre] = foto;
+      var org = Object.assign({}, PREFS().origenes || {}, { cuadreInc: Object.assign({}, (PREFS().origenes || {}).cuadreInc || {}, ci) });
+      guardarPrefs({ origenes: org }, 'Saldo de ' + c.nombre);
+    }
     encolar('actualizarSaldoCuenta', [fila, crc, usd, f], 'Saldo de ' + (c ? c.nombre : 'tarjeta') + ' · ' + txt(crc, 'CRC') + (usd ? ' + ' + txt(usd, 'USD') : ''));
-    hecho('✅ Saldo guardado. Desde ahora se mueve solo.');
+    hecho('✅ Saldo guardado. Desde ahora se mueve solo, aunque compres hoy mismo.');
   }
   function pTarjetas(res) {
     var tarjetas = D.cuentas.filter(function (c) { return c.tipo === 'Tarjeta de crédito' && c.activa; });
