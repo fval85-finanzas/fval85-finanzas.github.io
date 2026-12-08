@@ -2926,7 +2926,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.25.0';
+var VERSION_APP = '2.26.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -4285,11 +4285,33 @@ var Calc = (function () {
     return { efectos: efectos, pendientes: pendientes, porMov: porMov, desde: desde, reservado: {}, cubierto: {} };
   }
   /** Lo que había en los sobres (en colones) al final del día `fecha` */
-  function sobresAl(d, fecha, o) {
-    var corte = new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate() + 1), an = analizarSobres(d, o), tot = 0, cr = {};
+  function sobresAl(d, fecha, o, foto) {
+    var ini = new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate()), corte = new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate() + 1), an = analizarSobres(d, o), tot = 0, cr = {};
+    var quedan = foto ? bolsa(foto.sob) : null;
     (d.sobres || []).forEach(function (s) { if ((s.moneda || 'CRC') === 'CRC') { cr[s.nombre] = 1; tot += s.saldoInicial || 0; } });
-    an.efectos.forEach(function (e) { if (cr[e.sobre] && e.fecha && new Date(e.fecha) < corte) tot += e.monto; });
+    an.efectos.forEach(function (e) {
+      if (!cr[e.sobre] || !e.fecha) return;
+      var f = new Date(e.fecha); if (f >= corte) return;
+      if (quedan && f >= ini && !sacar(quedan, claveEfSobre(e))) return;   // v2.26.0 (#88): del día del cuadre, solo lo que ya estaba al cuadrar
+      tot += e.monto;
+    });
     return tot;
+  }
+  // ---- v2.26.0 (#88): "foto" del cuadre: qué había anotado ese día cuando se cuadró. Lo que se anote después (aunque sea el mismo día) sí cuenta.
+  function claveEfSobre(e) { return e.sobre + '|' + Math.round(e.monto * 100) + '|' + (e.tipo || '') + '|' + String(e.fecha || '').slice(0, 16); }
+  function claveMovCuenta(x) { var m = x.mov || {}; return m.autorizacion ? 'a:' + m.autorizacion : (x.grupo || '') + '|' + Math.round(Math.abs(x.monto) * 100) + '|' + (m.tipo || '') + '|' + (m.comercio || x.texto || '') + '|' + String(x.fecha || '').slice(0, 16); }
+  function bolsa(l) { var b = {}; (l || []).forEach(function (k) { b[k] = (b[k] || 0) + 1; }); return b; }
+  function sacar(b, k) { if (b[k] > 0) { b[k]--; return true; } return false; }
+  /** Lo anotado el día `fecha` en la cuenta y en los sobres, para guardarlo al cuadrar */
+  function fotoCuadre(d, c, o, fecha) {
+    var ini = new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate()), fin = new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate() + 1);
+    var del = function (f) { f = new Date(f); return f >= ini && f < fin; };
+    var dia = fecha.getFullYear() + '-' + ('0' + (fecha.getMonth() + 1)).slice(-2) + '-' + ('0' + fecha.getDate()).slice(-2);
+    return {
+      dia: dia,
+      mov: movsCuenta(d, c, o).filter(function (x) { return x.fecha && del(x.fecha); }).map(claveMovCuenta),
+      sob: analizarSobres(d, o).efectos.filter(function (e) { return e.fecha && del(e.fecha); }).map(claveEfSobre)
+    };
   }
   /** Saldo de cada sobre al final del mes `mes` (o hoy) y lo que entró / salió en ese mes. */
   function saldosSobres(d, mes, hoy, o) {
@@ -4656,7 +4678,7 @@ var Calc = (function () {
       var mismoBanco = c.banco ? ah.filter(function (a) { return normNom(a.banco) === normNom(c.banco) && (a.moneda || 'CRC') === 'CRC'; })[0] : null;
       porTarjeta[c.nombre] = (k && canon(elegidas[k])) || (mismoBanco ? mismoBanco.nombre : tarjetas);
     });
-    return { principal: principal, tarjetas: tarjetas, prestamo: canon(pref.prestamo) || principal, fondos: canon(pref.fondos) || principal, porTarjeta: porTarjeta, dispAnotado: pref.dispAnotado || {} };
+    return { principal: principal, tarjetas: tarjetas, prestamo: canon(pref.prestamo) || principal, fondos: canon(pref.fondos) || principal, porTarjeta: porTarjeta, dispAnotado: pref.dispAnotado || {}, cuadreInc: pref.cuadreInc || {} };
   }
   /** v2.5.7: "Cuenta: Ahorros BCR | Sobre: Ventas" / "Fuera de la app" (lo que la persona contestó a "¿de dónde vino esta plata?") */
   function leerDesde(m) {
@@ -4833,11 +4855,14 @@ var Calc = (function () {
     var corte = new Date(desde.getFullYear(), desde.getMonth(), desde.getDate() + 1);
     // v2.8.0: si lo que se anotó fue el DISPONIBLE (como en la app del banco), el total = disponible + lo que había en sobres ese día
     var dia = desde.getFullYear() + '-' + ('0' + (desde.getMonth() + 1)).slice(-2) + '-' + ('0' + desde.getDate()).slice(-2);
+    var foto = o && (o.cuadreInc || {})[c.nombre]; if (foto && foto.dia !== dia) foto = null;   // v2.26.0 (#88)
     if (o && o.principal === c.nombre && (o.dispAnotado || {})[c.nombre] === dia && (c.moneda || 'CRC') === 'CRC') {
-      r.dispBase = r.base.CRC; r.base.CRC = r.base.CRC + sobresAl(d, desde, o);
+      r.dispBase = r.base.CRC; r.base.CRC = r.base.CRC + sobresAl(d, desde, o, foto);
     }
+    var ini = new Date(desde.getFullYear(), desde.getMonth(), desde.getDate()), quedan = foto ? bolsa(foto.mov) : null;
     movsCuenta(d, c, o).forEach(function (x) {
-      if (new Date(x.fecha) < corte) return;
+      var fx = new Date(x.fecha);
+      if (fx < corte && !(quedan && fx >= ini && !sacar(quedan, claveMovCuenta(x)))) return;   // del día del cuadre: cuenta solo lo anotado después de cuadrar
       if (x.grupo === 'transf') { r.transf[x.moneda] += x.monto; r.nTransf++; return; }
       var k = x.grupo === 'entra' ? 'entra' : x.grupo === 'pagos' ? 'pagos' : 'sale';
       r[k][x.moneda] += Math.abs(x.monto);
@@ -5256,7 +5281,7 @@ var Calc = (function () {
     sobres: sobres, dinero: dinero, leerNumero: leerNumero, pct: pct, NO_GASTO: NO_GASTO,
     amortizar: amortizar, cuotaNivelada: cuotaNivelada, planTasaCero: planTasaCero, abonosEnMes: abonosEnMes, tipoAbono: tipoAbono, cuentaTasaCero: cuentaTasaCero,
     esTarjeta: esTarjeta, sentidoSobre: sentidoSobre, analizarSobres: analizarSobres, saldosSobres: saldosSobres, reparto: reparto,
-    fondos: fondos, sugerirSubcuenta: sugerirSubcuenta, deudaTarjeta: deudaTarjeta, meDeben: meDeben, esCobro: esCobro, esSobreReal: esSobreReal, esCuentaReal: esCuentaReal, TIPO_SACAR: TIPO_SACAR, TIPO_METER: TIPO_METER, esSacarMeter: esSacarMeter, esCompraTarjeta: esCompraTarjeta, sobresAl: sobresAl, esAhorro: esAhorro, origenes: origenes, efectoCuenta: efectoCuenta, quedaEnCuenta: quedaEnCuenta, SERVICIOS_BASE: SERVICIOS_BASE, serviciosConfig: serviciosConfig, cicloServicio: cicloServicio, serviciosEstado: serviciosEstado, serviciosMarcar: serviciosMarcar, movsCuenta: movsCuenta, efectosCuentas: efectosCuentas, normNom: normNom, leerDesde: leerDesde, entraTransferencia: entraTransferencia, saldoCuenta: saldoCuenta, historialSobre: historialSobre, saldosMensualesSobre: saldosMensualesSobre, leerBusqueda: leerBusqueda, coincide: coincide, rangoPeriodo: rangoPeriodo, ultimoCorte: ultimoCorte, presupuesto: presupuesto, periodoPresupuesto: periodoPresupuesto, cortesPrefs: cortesPrefs, esDeCorte: esDeCorte, corteDe: corteDe, periodoCorte: periodoCorte, presupuestoCorte: presupuestoCorte, historialCorte: historialCorte, categoriaPresupuesto: categoriaPresupuesto, promediosPresupuesto: promediosPresupuesto, librePresupuesto: librePresupuesto, cuotasAlCorte: cuotasAlCorte, saldoTasaCeroTarjeta: saldoTasaCeroTarjeta, pagosProximos: pagosProximos, porPagarTarjeta: porPagarTarjeta, flotantePrefs: flotantePrefs, claveFlot: claveFlot, diasFlotante: diasFlotante, corteCompra: corteCompra, flotantesTarjeta: flotantesTarjeta, finCorteDe: finCorteDe, corteSiguiente: corteSiguiente, isoDia: isoDia, FLOT_DEF: FLOT_DEF, tarjetaDesconocida: tarjetaDesconocida, fechasSalario: fechasSalario, esSalario: esSalario, viaje: viaje, enViaje: enViaje, categoriaViaje: categoriaViaje, marcaViaje: marcaViaje, esEfectivo: esEfectivo, esFamilia: esFamilia, efectivoPropioViaje: efectivoPropioViaje, familia4: familia4, personaFamilia: personaFamilia, familiaPrefs: familiaPrefs, SIN_FAMILIA: SIN_FAMILIA, CATS_VIAJE: CATS_VIAJE, aMoneda: aMoneda
+    fotoCuadre: fotoCuadre, fondos: fondos, sugerirSubcuenta: sugerirSubcuenta, deudaTarjeta: deudaTarjeta, meDeben: meDeben, esCobro: esCobro, esSobreReal: esSobreReal, esCuentaReal: esCuentaReal, TIPO_SACAR: TIPO_SACAR, TIPO_METER: TIPO_METER, esSacarMeter: esSacarMeter, esCompraTarjeta: esCompraTarjeta, sobresAl: sobresAl, esAhorro: esAhorro, origenes: origenes, efectoCuenta: efectoCuenta, quedaEnCuenta: quedaEnCuenta, SERVICIOS_BASE: SERVICIOS_BASE, serviciosConfig: serviciosConfig, cicloServicio: cicloServicio, serviciosEstado: serviciosEstado, serviciosMarcar: serviciosMarcar, movsCuenta: movsCuenta, efectosCuentas: efectosCuentas, normNom: normNom, leerDesde: leerDesde, entraTransferencia: entraTransferencia, saldoCuenta: saldoCuenta, historialSobre: historialSobre, saldosMensualesSobre: saldosMensualesSobre, leerBusqueda: leerBusqueda, coincide: coincide, rangoPeriodo: rangoPeriodo, ultimoCorte: ultimoCorte, presupuesto: presupuesto, periodoPresupuesto: periodoPresupuesto, cortesPrefs: cortesPrefs, esDeCorte: esDeCorte, corteDe: corteDe, periodoCorte: periodoCorte, presupuestoCorte: presupuestoCorte, historialCorte: historialCorte, categoriaPresupuesto: categoriaPresupuesto, promediosPresupuesto: promediosPresupuesto, librePresupuesto: librePresupuesto, cuotasAlCorte: cuotasAlCorte, saldoTasaCeroTarjeta: saldoTasaCeroTarjeta, pagosProximos: pagosProximos, porPagarTarjeta: porPagarTarjeta, flotantePrefs: flotantePrefs, claveFlot: claveFlot, diasFlotante: diasFlotante, corteCompra: corteCompra, flotantesTarjeta: flotantesTarjeta, finCorteDe: finCorteDe, corteSiguiente: corteSiguiente, isoDia: isoDia, FLOT_DEF: FLOT_DEF, tarjetaDesconocida: tarjetaDesconocida, fechasSalario: fechasSalario, esSalario: esSalario, viaje: viaje, enViaje: enViaje, categoriaViaje: categoriaViaje, marcaViaje: marcaViaje, esEfectivo: esEfectivo, esFamilia: esFamilia, efectivoPropioViaje: efectivoPropioViaje, familia4: familia4, personaFamilia: personaFamilia, familiaPrefs: familiaPrefs, SIN_FAMILIA: SIN_FAMILIA, CATS_VIAJE: CATS_VIAJE, aMoneda: aMoneda
   };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;

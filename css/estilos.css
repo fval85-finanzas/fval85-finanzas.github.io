@@ -1167,3 +1167,6 @@ input.con-calc { padding-right: 50px !important; }
 .toca-pr { cursor: pointer; }
 .barra-pr { display: flex; height: 10px; border-radius: 6px; overflow: hidden; margin: 10px 0 6px; background: var(--linea); }
 .barra-pr i { display: block; height: 100%; }
+/* v2.26.0 (#87) */
+.ico-buscar, .ico-otro { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--borde); background: var(--tarjeta); color: var(--texto); font-size: 16px; margin-top: 6px; }
+.ico-otro { flex: 1; margin-top: 0; }

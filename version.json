@@ -1,8 +1,8 @@
 {
- "web": "2.25.0",
- "servidor": "2.25.0",
- "sha256": "4ecf38ad5d0682e5d2a6a29d31556ccea6f6aa3f2153018c1b208254821532b3",
- "novedades": "Sobres: cambiá el nombre y elegí el ícono (Editar)\nPréstamo: tocá un pago del historial y ves todo con decimales\nLas filas de chips ya no brincan: el elegido queda centrado",
+ "web": "2.26.0",
+ "servidor": "2.26.0",
+ "sha256": "47be3d202f40a380b22287655b11648e75c0aaa0931220a61049336ee3bd5270",
+ "novedades": "Muchos más íconos para los sobres, con buscador y \"usar otro emoji\"\nCuadrar con el banco: lo que anotés después del cuadre ya cuenta, aunque sea el mismo día\nLas compras en flotante confirmadas ya no salen en el cuadro azul",
  "manifiesto": {
   "timeZone": "America/Costa_Rica",
   "dependencies": {},

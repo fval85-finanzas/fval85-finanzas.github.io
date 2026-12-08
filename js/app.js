@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.25.0';
+  var VERSION_WEB = '2.26.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -2781,26 +2781,67 @@ var App = (function () {
   }
 
   // ---- v2.25.0 (#83): elegir el ícono de un sobre
+  // v2.26.0 (#87): ~200 íconos con palabras para buscar, recientes y "usar otro emoji"
   var ICONOS_ELEGIR = [
-    ['Casa', '🏠 🏡 🛋️ 🔑 🧹 💡 🔧 🛠️ 🪴 🛏️'], ['Comida', '🛒 🍔 🍕 🍽️ ☕ 🥦 🍎 🥩 🍺 🧃'], ['Transporte', '🚗 ⛽ 🚌 🛵 🅿️ 🚕 ✈️ 🧳 🗺️ 🏖️'],
-    ['Salud', '💊 🩺 🦷 🏥 💪 🧘 👓 🩹'], ['Plata', '💰 📈 🏦 💵 💳 🪙 🐷 💎 🎯 🧾 📊 🛡️'], ['Familia', '👶 🎒 📚 🎓 🧸 🎁 🎂 💍 👨‍👩‍👧 ❤️'],
-    ['Otros', '🐶 🐱 🐾 🎮 📱 💻 📺 🎬 🎵 ⚽ 👕 👟 💇 ⛪ 🌱 🎉 🔔 ✉']
+    ['Casa', '🏠 casa hogar|🏡 casa jardin|🏢 edificio apartamento alquiler|🛋️ sala mueble|🛏️ cama cuarto|🚪 puerta|🔑 llave alquiler|🧹 limpieza escoba|🧺 ropa lavanderia|🧼 jabon limpieza|🧻 papel|💡 luz electricidad|🔌 enchufe electricidad|💧 agua|🔥 gas fuego|🔧 reparacion herramienta|🛠️ herramientas arreglos|🪴 planta|🧰 caja herramientas|📦 paquete caja envio'],
+    ['Comida', '🛒 super supermercado compras|🍔 hamburguesa comida rapida|🍕 pizza|🌮 taco|🍣 sushi|🍗 pollo|🥩 carne|🐟 pescado|🥦 verdura|🍎 fruta manzana|🍞 pan panaderia|🥚 huevo|🧀 queso|🍝 pasta|🍚 arroz|🍽️ restaurante comida|🥡 comida para llevar|🍰 postre pastel|🍦 helado|🍫 chocolate dulce'],
+    ['Bebidas', '☕ cafe|🍵 te|🧃 jugo|🥤 refresco|🍺 cerveza|🍷 vino|🍹 coctel|🥛 leche|🍼 bebe biberon|🧋 bubble'],
+    ['Transporte', '🚗 carro auto|🚙 carro camioneta|⛽ gasolina combustible|🛞 llanta|🔧 taller mecanico|🚌 bus|🚕 taxi uber|🛵 moto|🚲 bici|🅿️ parqueo|🚆 tren|🛣️ peaje carretera|🚨 multa|🧾 marchamo riteve'],
+    ['Viajes', '✈️ avion vuelo viaje|🧳 maleta viaje|🏖️ playa vacaciones|🏝️ isla|⛰️ montaña|🏕️ camping|🗺️ mapa|🏨 hotel|🎢 parque diversiones|🛳️ crucero|🌎 mundo|🎟️ entradas tiquete'],
+    ['Salud', '💊 medicina farmacia|🩺 doctor medico|🏥 hospital|🦷 dentista|👓 lentes optica|🩹 curita|💉 vacuna|🧠 psicologo|🧘 yoga|💪 gimnasio ejercicio|🏃 correr|🧴 crema cuidado personal|💆 masaje|💇 pelo peluqueria|💅 uñas belleza'],
+    ['Deporte', '⚽ futbol|🏀 basket|🎾 tenis|🏊 natacion|🥋 karate artes marciales|🚴 ciclismo|🏋️ pesas gimnasio|🎳 boliche|⛳ golf|🏓 ping pong|🥊 boxeo|🛹 skate'],
+    ['Plata', '💰 plata ahorro|💵 efectivo billete|💴 billetes|💳 tarjeta credito|🏦 banco|🪙 moneda|🐷 alcancia ahorro|📈 inversion fondos subir|📉 bajar|📊 grafico presupuesto|💎 lujo|🎯 meta objetivo|🧾 factura recibo|🧮 calculadora|🛡️ seguro poliza|⚖️ legal abogado|🏛️ impuestos gobierno|🔒 emergencia guardado|💸 gasto deuda|🤝 prestamo deuda amigo'],
+    ['Trabajo', '💼 trabajo oficina|🖥️ computadora|💻 laptop|📱 celular telefono|☎️ telefono fijo|📶 internet wifi|📡 cable tv|🖨️ impresora|✏️ lapiz|📎 oficina|🗂️ archivos|📅 calendario|🏭 negocio fabrica|🛍️ ventas tienda'],
+    ['Estudio', '📚 libros estudio|🎒 escuela colegio mochila|🎓 universidad graduacion|📝 tareas|🖍️ crayolas niños|🔬 ciencia|🌐 ingles idiomas|🧑‍🏫 profesor clases|🎹 piano musica clases|🎨 arte pintura'],
+    ['Familia', '👶 bebe|👧 hija niña|👦 hijo niño|👨‍👩‍👧 familia|👩 esposa mujer|👨 esposo hombre|👵 abuela|👴 abuelo|❤️ amor pareja|💍 boda anillo|🧸 juguetes|🎮 videojuegos'],
+    ['Celebrar', '🎁 regalo|🎂 cumpleaños|🎉 fiesta|🎄 navidad|🎃 halloween|💐 flores|🥳 celebracion|🎊 aguinaldo|💝 regalo amor|🕯️ velas'],
+    ['Mascotas', '🐶 perro|🐱 gato|🐾 mascotas|🐕 perro paseo|🐈 gato|🐠 pez|🐦 pajaro|🐴 caballo|🦴 hueso comida perro|🐔 gallina'],
+    ['Diversión', '🎬 cine pelicula|📺 tv television streaming|🎵 musica|🎧 audifonos spotify|🎤 karaoke|🎮 juegos|🎲 juegos mesa|📷 foto camara|🎸 guitarra|🎭 teatro|📖 lectura|🎰 loteria'],
+    ['Ropa', '👕 ropa camisa|👖 pantalon|👗 vestido|👟 tenis zapatos|👠 tacones|👜 bolso|🧥 abrigo|🧢 gorra|⌚ reloj|💄 maquillaje|🕶️ lentes sol|🎒 bulto'],
+    ['Naturaleza', '🌱 planta crecer|🌳 arbol|🌻 flor|☀️ sol|🌧️ lluvia|❄️ frio|🌙 luna|⭐ estrella|🌈 arcoiris|🍀 suerte'],
+    ['Símbolos', '✉ sobre|📌 fijo|🔔 aviso|⚠️ cuidado|✅ listo|⏳ tiempo|🔁 recurrente|🆘 emergencia|⛪ iglesia diezmo|🙏 donacion ofrenda|🟢 verde|🟡 amarillo|🔴 rojo|🔵 azul|🟣 morado|🟠 naranja|⚫ negro|⚪ blanco']
   ];
   function campoIcono(nombre) {
     var el = (PREFS().iconosSobre || {})[nombre] || '', ver = el || (nombre ? iconoSobre(nombre) : '✉');
     return '<div class="campo"><span>Ícono</span><input type="hidden" id="s-icono" value="' + esc(el) + '" data-auto="' + esc(nombre ? iconoSobre_auto(nombre) : '✉') + '">' +
       '<button type="button" class="btn sec ico-btn" id="s-ico-btn" onclick="App.icoGrid()" style="justify-content:flex-start;gap:12px"><span id="s-ico-ver" style="font-size:24px">' + ver + '</span><span id="s-ico-txt">' + (el ? 'Elegido por vos · cambiar' : 'Automático · cambiar') + '</span></button>' +
-      '<div id="s-ico-grid" class="ico-grid" hidden>' + ICONOS_ELEGIR.map(function (g) {
-        return '<div class="suave chico" style="margin:8px 2px 4px">' + g[0] + '</div><div class="ico-fila">' + g[1].split(' ').map(function (e) { return '<button type="button" class="ico-op' + (e === el ? ' on' : '') + '" onclick="App.icoElegir(\'' + e + '\')">' + e + '</button>'; }).join('') + '</div>';
-      }).join('') + '<button type="button" class="btn sec chico" style="margin-top:8px" onclick="App.icoElegir(\'\')">↺ Automático (según el nombre)</button></div></div>';
+      '<div id="s-ico-grid" class="ico-grid" hidden>' +
+      '<input id="s-ico-buscar" class="ico-buscar" placeholder="🔍 Buscar: carro, perro, regalo…" oninput="App.icoBuscar()" autocomplete="off">' +
+      '<div id="s-ico-lista">' + icoLista('') + '</div>' +
+      '<div class="suave chico" style="margin:10px 2px 4px">¿No está? Usá otro emoji del teclado</div>' +
+      '<div class="fila" style="gap:8px"><input id="s-ico-otro" class="ico-otro" placeholder="Tocá aquí y elegí un emoji" maxlength="16" autocomplete="off">' +
+      '<button type="button" class="btn sec chico" style="width:auto" onclick="App.icoOtro()">✏️ Usar</button></div>' +
+      '<button type="button" class="btn sec chico" style="margin-top:8px" onclick="App.icoElegir(\'\')">↺ Automático (según el nombre)</button></div></div>';
+  }
+  function icoRecientes() { try { return JSON.parse(localStorage.getItem('mf-ico-rec') || '[]'); } catch (e) { return []; } }
+  function icoLista(q) {
+    var el = $('s-icono') ? $('s-icono').value : '', btn = function (e) { return '<button type="button" class="ico-op' + (e === el ? ' on' : '') + '" onclick="App.icoElegir(\'' + e + '\')">' + e + '</button>'; };
+    q = sinTildes(String(q || '')).toLowerCase().trim();
+    if (q) {
+      var hall = [];
+      ICONOS_ELEGIR.forEach(function (g) { g[1].split('|').forEach(function (x) { var p = x.indexOf(' '), e = x.slice(0, p), w = sinTildes(x.slice(p + 1) + ' ' + g[0]).toLowerCase(); if (w.indexOf(q) >= 0 && hall.indexOf(e) < 0) hall.push(e); }); });
+      return hall.length ? '<div class="ico-fila" style="margin-top:8px">' + hall.map(btn).join('') + '</div>' : '<div class="suave chico" style="margin:10px 2px">No encontré "' + esc(q) + '". Probá otra palabra o usá otro emoji abajo.</div>';
+    }
+    var rec = icoRecientes();
+    return (rec.length ? '<div class="suave chico" style="margin:8px 2px 4px">Recientes</div><div class="ico-fila">' + rec.map(btn).join('') + '</div>' : '') +
+      ICONOS_ELEGIR.map(function (g) { return '<div class="suave chico" style="margin:8px 2px 4px">' + g[0] + '</div><div class="ico-fila">' + g[1].split('|').map(function (x) { return btn(x.slice(0, x.indexOf(' '))); }).join('') + '</div>'; }).join('');
+  }
+  function icoBuscar() { $('s-ico-lista').innerHTML = icoLista(val('s-ico-buscar')); }
+  function icoOtro() {
+    var t = String(val('s-ico-otro')).trim();
+    var e = (t.match(/\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic}|\p{Emoji_Modifier}|️⃣)*|[\u{1F1E6}-\u{1F1FF}]{2}/u) || [])[0];
+    if (!e) return toast('Escribí o pegá un emoji (no letras).');
+    icoElegir(e);
   }
   function iconoSobre_auto(n) { var s = sinTildes(n); for (var i = 0; i < ICONOS_SOBRE.length; i++) if (ICONOS_SOBRE[i][0].test(s)) return ICONOS_SOBRE[i][1]; return '✉'; }
   function icoGrid() { var g = $('s-ico-grid'); if (g) g.hidden = !g.hidden; }
   function icoElegir(e) {
     $('s-icono').value = e;
+    if (e) { var r = icoRecientes().filter(function (x) { return x !== e; }); r.unshift(e); try { localStorage.setItem('mf-ico-rec', JSON.stringify(r.slice(0, 10))); } catch (x) { /* sin espacio */ } }
     $('s-ico-ver').textContent = e || $('s-icono').getAttribute('data-auto');
     $('s-ico-txt').textContent = e ? 'Elegido por vos · cambiar' : 'Automático · cambiar';
-    document.querySelectorAll('#s-ico-grid .ico-op').forEach(function (b) { b.classList.toggle('on', b.textContent === e); });
+    if ($('s-ico-buscar')) $('s-ico-buscar').value = '';
+    if ($('s-ico-lista')) $('s-ico-lista').innerHTML = icoLista('');
     $('s-ico-grid').hidden = true;
   }
   /** Lo mismo que hace Google al renombrar, en el teléfono (así se ve al instante) */
@@ -3990,6 +4031,12 @@ var App = (function () {
   function rangoCorteTxt(fin, dia) { var a = new Date(fin.getFullYear(), fin.getMonth() - 1, Math.min(dia, new Date(fin.getFullYear(), fin.getMonth(), 0).getDate()) + 1); return fechaSinAnio(a) + ' – ' + fechaSinAnio(fin); }
   var TAG_FLOT = '<i class="flot">↪ flotante</i>';
   /** Guarda en qué corte cuenta una compra ('n' = el de su fecha, 's' = el siguiente). Varias a la vez con una lista de filas. */
+  /** v2.26.0 (#89): "Listo" confirma el corte que está marcado (así la compra sale del bloque azul) */
+  function flotListo(fila) {
+    var m = D.movimientos.filter(function (x) { return x.fila === fila; })[0], cc = corteMov(m);
+    if (!cc || cc.forzado) return cerrar();
+    flotElegir([fila], cc.flotante ? 's' : 'n', 'listo');
+  }
   function flotElegir(filas, cual, volver) {
     filas = [].concat(filas);
     var fz = Object.assign({}, flotPrefs().forzar || {}), n = 0, lim = C.isoDia(new Date(hoy.getFullYear(), hoy.getMonth() - 8, 1));
@@ -4021,12 +4068,13 @@ var App = (function () {
       op(cc.natural, 'n', !cc.flotante, false) + op(cc.siguiente, 's', cc.flotante, true) +
       '<div class="suave chico" style="margin-top:10px">' + (cc.forzado ? 'Lo elegiste vos.' : cc.auto ? 'La app la pasó sola porque fue ' + (falta === 0 ? 'el mismo día del corte' : falta + ' día' + (falta === 1 ? '' : 's') + ' antes del corte') + ' (días en flotante: ' + cc.dias + ').' : 'Va en el corte de su fecha.') +
       ' La fecha de compra no cambia: presupuesto del mes y viajes siguen igual.</div>' +
-      '<div class="acciones"><button class="btn sec" onclick="App.formMovimiento(' + fila + ')">Ver movimiento</button><button class="btn" onclick="App.cerrar()">Listo</button></div>');
+      '<div class="acciones"><button class="btn sec" onclick="App.formMovimiento(' + fila + ')">Ver movimiento</button><button class="btn" onclick="App.flotListo(' + fila + ')">Listo</button></div>');
   }
   /** Bloque azul dentro de la tarjeta abierta: Por pagar del estado que cierra + compras en flotante */
   function bloqueFlotTarjeta(c, linea, dosMon) {
     if (!c.diaCorte) return '';
-    var d = DP(), pp = C.porPagarTarjeta(d, c, hoy), fl = C.flotantesTarjeta(d, c.nombre, c.diaCorte, hoy), h = '';
+    var d = DP(), pp = C.porPagarTarjeta(d, c, hoy), h = '';
+    var fl = C.flotantesTarjeta(d, c.nombre, c.diaCorte, hoy).filter(function (x) { return !x.corte.forzado; });   // v2.26.0 (#89): las confirmadas ya no salen aquí
     var corteHoy = pp.corte && pp.corte.toDateString() === hoy.toDateString();
     if (pp.corte) h += '<div class="suave chico fuerte" style="margin-top:6px">' + (corteHoy ? 'ESTADO DE CUENTA QUE CIERRA HOY' : 'ÚLTIMO ESTADO DE CUENTA · ' + esc(fechaSinAnio(pp.corte).toUpperCase())) + '</div>' +
       linea('Por pagar', dosMon({ CRC: pp.CRC, USD: pp.USD })) + (pp.flotante.n ? '<div class="suave chico">Sin ' + pp.flotante.n + ' compra' + (pp.flotante.n === 1 ? '' : 's') + ' en flotante (van al corte siguiente).</div>' : '');
@@ -7591,10 +7639,10 @@ var App = (function () {
         '<div class="fila"><span>El banco dice</span><b>' + (banco === null ? '—' : din(banco, mon)) + '</b></div>' +
         '<div class="fila"><span>Diferencia</span><b class="' + (dif === null || Math.abs(dif) < 0.005 ? 'verde-pos' : 'acento') + '">' + (dif === null ? '—' : Math.abs(dif) < 0.005 ? '✓ cuadra' : (dif > 0 ? '+' : '−') + din(Math.abs(dif), mon)) + '</b></div></div>';
       h += '<div class="sec-int" style="margin-top:14px">¿QUÉ HAGO CON LA DIFERENCIA?</div>' +
-        '<button class="op-g on" onclick="App.guardarCuadrar(' + fila + ')"><b>Ajustar y seguir desde hoy</b><span>El saldo queda igual al banco (comisiones, intereses, centavos…) y desde mañana se mueve solo.</span></button>' +
+        '<button class="op-g on" onclick="App.guardarCuadrar(' + fila + ')"><b>Ajustar y seguir desde hoy</b><span>El saldo queda igual al banco (comisiones, intereses, centavos…) y desde ahora se mueve solo.</span></button>' +
         '<button class="op-g" onclick="App.cerrar();App.verCuentaMov(\'' + esc(c.nombre).replace(/'/g, "\\'") + '\',\'saldo\')"><b>Buscar qué falta</b><span>Te muestro lo que la app contó desde el ' + fechaCorta(sc.fecha) + ' para compararlo con el banco.</span></button>';
     } else {
-      h += '<div class="suave chico" style="margin-top:8px">Desde mañana la app suma lo que entra (salario, SINPE recibidos, retiros de fondos) y resta lo que sale (gastos, SINPE enviados, pagos de tarjeta, préstamo y fondos).</div>' +
+      h += '<div class="suave chico" style="margin-top:8px">Desde ahora la app suma lo que entra (salario, SINPE recibidos, retiros de fondos) y resta lo que sale (gastos, SINPE enviados, pagos de tarjeta, préstamo y fondos).</div>' +
         '<div class="acciones"><button class="btn" onclick="App.guardarCuadrar(' + fila + ')">Guardar saldo de hoy</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>';
     }
     $('cq-vista').innerHTML = h;
@@ -7605,17 +7653,21 @@ var App = (function () {
     var banco = C.leerNumero(val('cq-banco'));
     if (banco === null) return toast('Escribí el saldo que dice el banco.');
     var mon = c.moneda === 'USD' ? 'USD' : 'CRC', sc = C.saldoCuenta(D, c, ORIG()), es = enSobresDe(c);
-    if (es !== null) {   // v2.8.0: la principal guarda el DISPONIBLE; el total se calcula con los sobres de ese día (aunque se anote algo después)
-      var hoyD = new Date(), dia = hoyD.getFullYear() + '-' + ('0' + (hoyD.getMonth() + 1)).slice(-2) + '-' + ('0' + hoyD.getDate()).slice(-2);
-      var da = {}; da[c.nombre] = dia;
-      guardarPrefs({ origenes: Object.assign({}, PREFS().origenes || {}, { dispAnotado: Object.assign({}, (PREFS().origenes || {}).dispAnotado || {}, da) }) }, 'Disponible de ' + c.nombre);
+    // v2.26.0 (#88): foto de lo anotado hoy en esta cuenta y en los sobres: lo que se anote después (aunque sea hoy) sí cuenta
+    var foto = C.fotoCuadre(D, c, ORIG(), new Date()), ci = {}; ci[c.nombre] = foto;
+    var org = Object.assign({}, PREFS().origenes || {}, { cuadreInc: Object.assign({}, (PREFS().origenes || {}).cuadreInc || {}, ci) });
+    if (es !== null) {   // v2.8.0: la principal guarda el DISPONIBLE; el total se calcula con los sobres de ese día
+      var da = {}; da[c.nombre] = foto.dia;
+      org.dispAnotado = Object.assign({}, (PREFS().origenes || {}).dispAnotado || {}, da);
+      guardarPrefs({ origenes: org }, 'Disponible de ' + c.nombre);
       encolar('actualizarSaldoCuenta', [fila, Math.round(banco * 100) / 100, Math.round((sc.vivo ? sc.USD : c.saldoUSD || 0) * 100) / 100, desdeInput(localInput())], 'Disponible de ' + c.nombre + ' · ' + txt(banco, mon));
-      return hecho('✅ Cuadrado: disponible ' + txt(banco, mon) + ' (igual que en el banco). Desde mañana se mueve solo.');
+      return hecho('✅ Cuadrado: disponible ' + txt(banco, mon) + ' (igual que en el banco). Desde ahora se mueve solo.');
     }
     es = 0;
+    guardarPrefs({ origenes: org }, 'Cuadre de ' + c.nombre);
     var crc = mon === 'CRC' ? banco + es : (sc.vivo ? sc.CRC : c.saldoCRC || 0), usd = mon === 'USD' ? banco : (sc.vivo ? sc.USD : c.saldoUSD || 0);
     encolar('actualizarSaldoCuenta', [fila, Math.round(crc * 100) / 100, Math.round(usd * 100) / 100, desdeInput(localInput())], 'Saldo de ' + c.nombre + ' · ' + txt(banco, mon));
-    hecho('✅ Cuadrado con el banco' + (es ? ' (disponible ' + txt(banco, mon) + ' + sobres ' + txt(es, 'CRC') + ')' : '') + '. Desde mañana se mueve solo.');
+    hecho('✅ Cuadrado con el banco' + (es ? ' (disponible ' + txt(banco, mon) + ' + sobres ' + txt(es, 'CRC') + ')' : '') + '. Desde ahora se mueve solo.');
   }
   function formOrigenes() {
     var ah = cuentasAhorro().map(function (c) { return c.nombre; });
@@ -8873,7 +8925,7 @@ var App = (function () {
     formMovimiento: formMovimiento, monedaDeCuenta: monedaDeCuenta, guardarMov: guardarMov, borrarMov: borrarMov, negCambiar: negCambiar, negEfectivo: negEfectivo, negIgual: negIgual, pintarQuedaForm: pintarQuedaForm,
     formTasaCero: formTasaCero, cuotaTC: cuotaTC, guardarTC: guardarTC,
     formCuenta: formCuenta, guardarCta: guardarCta, formSobre: formSobre, guardarSob: guardarSob,
-    formPago: formPago, guardarPago: guardarPago, formTBP: formTBP, guardarTBP: guardarTBP, traerTBP: traerTBP, verPagoPr: verPagoPr, copiarPagoPr: copiarPagoPr, icoGrid: icoGrid, icoElegir: icoElegir,   // v2.25.0
+    formPago: formPago, guardarPago: guardarPago, formTBP: formTBP, guardarTBP: guardarTBP, traerTBP: traerTBP, flotListo: flotListo, verPagoPr: verPagoPr, copiarPagoPr: copiarPagoPr, icoGrid: icoGrid, icoElegir: icoElegir, icoBuscar: icoBuscar, icoOtro: icoOtro,   // v2.25.0
    
     smTodo: smTodo, mvDisp: mvDisp, mvTodo: mvTodo, rvTCNo: rvTCNo, formNuevaTC: formNuevaTC, ntPrimera: ntPrimera, ntCuota: ntCuota, guardarNuevaTC: guardarNuevaTC, formReleer: formReleer, releer: releer,   // v2.24.0
     revisarCorreos: revisarCorreos,
