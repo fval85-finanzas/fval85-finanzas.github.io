@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.29.0';
+  var VERSION_WEB = '2.30.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -2049,7 +2049,26 @@ var App = (function () {
   function tituloMov(m) { return C.nombreCobro(m) || nombreDeuda(m.comercio) || 'Compra'; }
   function filaNombre(m) { var i = C.divInfo(m); return i.t || nombreDeuda(m.comercio) || 'Compra'; }
   function tituloDeuda(it) { return it.titulo || nombreDeuda(it.comercio) || 'Compra'; }
-  function cuentaPorClave(k) { return C.cuentasGrupo(D).filter(function (c) { return c.clave === k; })[0]; }
+  function cuentaPorClave(k) { if (/^suelta\|/.test(k)) return cuentaSuelta(k); return C.cuentasGrupo(D).filter(function (c) { return c.clave === k; })[0]; }
+  /** v2.30.0: lo suelto que te debe una persona (sin grupo), armado como una «cuenta» para la imagen. k = 'suelta|<nombre>|<CRC|USD>' */
+  function cuentaSuelta(k) {
+    var pz = k.split('|'), mon = pz[pz.length - 1], nombre = pz.slice(1, -1).join('|'), kn = nombre.toLowerCase();
+    var its = C.meDeben(D).lista.filter(function (it) { return !it.grupo && it.nombre.toLowerCase() === kn && nombreMon(it) === mon; });
+    if (!its.length) return null;
+    var c = { suelta: true, clave: k, g: '', mes: C.mesIso(new Date()), moneda: mon, movs: [], personas: [{ n: its[0].nombre, total: 0, abonado: 0, falta: 0 }], total: 0, mio: 0, falta: 0, abierta: true };
+    its.slice().sort(function (a, b) { return new Date(a.fecha) - new Date(b.fecha); }).forEach(function (it) {
+      var m = it.mov, dv = C.division(m), partes = it.idx >= 0 ? dv.map(function (x, i) { return { n: x.n, m: x.m, ab: x.ab, abonado: C.abonadoDe(x), falta: C.restoDe(x), idx: i }; }) : [{ n: it.nombre, m: m.monto, ab: [], abonado: 0, falta: m.monto, idx: -1 }];
+      c.movs.push({ mov: m, fila: m.fila, fecha: m.fecha, monto: m.monto, mio: it.idx >= 0 ? C.miParte(m) : 0, partes: partes, nombre: it.titulo || '' });
+      var p = c.personas[0]; p.total += it.total; p.abonado += it.abonado; p.falta += it.monto; c.total += m.monto;
+    });
+    c.falta = c.personas[0].falta;
+    return c;
+  }
+  function formImagenSuelta(nombre) {
+    var mons = ['CRC', 'USD'].filter(function (mo) { return cuentaSuelta('suelta|' + nombre + '|' + mo); });
+    if (!mons.length) return toast('No hay deudas sueltas de ' + nombre + '.');
+    formImagenCuenta('suelta|' + nombre + '|' + mons[0], nombre);
+  }
   function cuentaDeMov(m) { var i = C.divInfo(m); return i.g ? i.g.toLowerCase() + '|' + C.mesIso(m.fecha) + '|' + (m.moneda === 'USD' ? 'USD' : 'CRC') : ''; }
   function grupoPorNombre(n) { n = String(n || '').toLowerCase(); return (PREFS().divGrupos || []).filter(function (g) { return g.n.toLowerCase() === n; })[0]; }
   function entreCuantos(it) { return it.partes.length + (it.mio > 0.004 ? 1 : 0); }
@@ -2115,14 +2134,14 @@ var App = (function () {
     var cols, filas = [], tot, extra = [], titulo, sub;
     if (nombre) {
       var k = nombre.toLowerCase(), p = c.personas.filter(function (x) { return x.n.toLowerCase() === k; })[0];
-      titulo = 'Hola ' + p.n + ' 👋'; sub = '👥 ' + c.g + ' · ' + mesTexto(c.mes);
+      titulo = 'Hola ' + p.n + ' 👋'; sub = c.suelta ? 'Lo pendiente al ' + fechaCorta(new Date().toISOString()) : '👥 ' + c.g + ' · ' + mesTexto(c.mes);
       cols = ['Fecha · compra', 'Original', 'Entre', 'Te toca'];
       c.movs.forEach(function (it) { var x = it.partes.filter(function (z) { return z.n.toLowerCase() === k; })[0]; if (x) filas.push([fechaCorta(it.fecha).replace(/ \d{4}$/, '') + ' · ' + filaNombre(it.mov), n0(it.monto), sonIguales(it) ? String(entreCuantos(it)) : '—', n0(x.m)]); });
       var orig = 0; c.movs.forEach(function (it) { if (it.partes.some(function (z) { return z.n.toLowerCase() === k; })) orig += it.monto; });
       tot = ['Total', n0(orig), '', n0(p.total)];
       if (op.ab && p.abonado > 0.004) { extra.push(['Ya me pasaste', '', '', '−' + n0(p.abonado)]); extra.push(['Falta', '', '', n0(p.falta), 'f']); }
       var con = c.personas.map(function (x) { return x.n; }).concat(c.mio > 0.004 ? [yo] : []);
-      op.nota = 'Con: ' + con.join(', ');
+      op.nota = c.suelta ? '' : 'Con: ' + con.join(', ');
     } else {
       titulo = '👥 ' + c.g; sub = mesTexto(c.mes).replace(/^./, function (x) { return x.toUpperCase(); }) + ' · ' + c.movs.length + ' compra' + (c.movs.length === 1 ? '' : 's') + ' · por fecha de compra';
       cols = ['Fecha · compra', 'Original'].concat(c.personas.map(function (p) { return p.n; })).concat(conYo ? [yo] : []);
@@ -2175,24 +2194,29 @@ var App = (function () {
     var c = cuentaPorClave(IMG.k); if (!c) return;
     var chip = function (v, t) { return '<button class="chip' + (IMG.quien === v ? ' on' : '') + '" onclick="App.imgQuien(\'' + q(v) + '\')">' + t + '</button>'; };
     var cv = dibujarCuenta(c, IMG.quien === 'todos' || IMG.quien === 'cada' ? (IMG.quien === 'cada' ? c.personas[0].n : null) : IMG.quien, { yo: IMG.yo, ab: IMG.ab });
-    abrir('<h2>📷 Imagen del desglose</h2><div class="suave chico fuerte">¿QUÉ IMAGEN?</div><div class="chips">' + chip('todos', '👥 Todos juntos') + c.personas.map(function (p) { return chip(p.n, esc(p.n)); }).join('') + (c.personas.length > 1 ? chip('cada', 'Una por persona') : '') + '</div>' +
+    var otraMon = c.suelta ? ['CRC', 'USD'].filter(function (mo) { return mo !== c.moneda && cuentaSuelta('suelta|' + c.personas[0].n + '|' + mo); })[0] : null;
+    abrir('<h2>📷 Imagen ' + (c.suelta ? 'de lo que te debe ' + esc(c.personas[0].n) : 'del desglose') + '</h2>' +
+      (c.suelta ? (otraMon ? '<div class="chips"><button class="chip on">' + (c.moneda === 'USD' ? 'Dólares' : 'Colones') + '</button><button class="chip" onclick="App.formImagenCuenta(\'' + q('suelta|' + c.personas[0].n + '|' + otraMon) + '\',\'' + q(c.personas[0].n) + '\')">' + (otraMon === 'USD' ? 'Dólares' : 'Colones') + '</button></div>' : '') :
+      '<div class="suave chico fuerte">¿QUÉ IMAGEN?</div><div class="chips">' + chip('todos', '👥 Todos juntos') + c.personas.map(function (p) { return chip(p.n, esc(p.n)); }).join('') + (c.personas.length > 1 ? chip('cada', 'Una por persona') : '') + '</div>') +
       (IMG.quien === 'cada' ? '<div class="suave chico">Arma ' + c.personas.length + ' imágenes (una para cada persona) y las comparte juntas. Vista previa: la primera.</div>' : '') +
-      '<div class="chips"><button class="chip' + (IMG.yo ? ' on' : '') + '" onclick="App.imgOp(\'yo\')">' + (IMG.yo ? '✓ ' : '') + 'Mi parte</button><button class="chip' + (IMG.ab ? ' on' : '') + '" onclick="App.imgOp(\'ab\')">' + (IMG.ab ? '✓ ' : '') + 'Abonos y lo que falta</button></div>' +
+      (c.suelta ? '' : '<label class="campo compacto"><span>Tu nombre (en la imagen)</span><input id="img-yo" value="' + esc(miNombre()) + '" onchange="App.imgYo(this.value)"></label>') +
+      '<div class="chips">' + (c.suelta ? '' : '<button class="chip' + (IMG.yo ? ' on' : '') + '" onclick="App.imgOp(\'yo\')">' + (IMG.yo ? '✓ ' : '') + 'Mi parte</button>') + '<button class="chip' + (IMG.ab ? ' on' : '') + '" onclick="App.imgOp(\'ab\')">' + (IMG.ab ? '✓ ' : '') + 'Abonos y lo que falta</button></div>' +
       '<div class="caja" style="padding:6px"><img id="img-prev" src="' + cv.toDataURL('image/png') + '" style="width:100%;border-radius:8px;display:block"></div>' +
-      '<div class="acciones"><button class="btn" onclick="App.imgCompartir()">📲 Compartir (WhatsApp…)</button><button class="btn sec" onclick="App.imgCompartir(1)">💾 Guardar en el teléfono</button><button class="btn sec" onclick="App.formCuentaG(\'' + q(IMG.k) + '\')">Volver</button></div>');
+      '<div class="acciones"><button class="btn" onclick="App.imgCompartir()">📲 Compartir (WhatsApp…)</button><button class="btn sec" onclick="App.imgCompartir(1)">💾 Guardar en el teléfono</button><button class="btn sec" onclick="' + (c.suelta ? 'App.cerrar()' : 'App.formCuentaG(\'' + q(IMG.k) + '\')') + '">' + (c.suelta ? 'Cerrar' : 'Volver') + '</button></div>');
   }
   function imgQuien(v) { IMG.quien = v; imgPintar(); }
+  function imgYo(v) { v = String(v || '').trim().slice(0, 30); if (!v) return; guardar('mf-mi-nombre', v); guardarPrefs({ miNombre: v }, 'Tu nombre'); imgPintar(); toast('Listo: en las imágenes sale «' + v + '»'); }
   function imgOp(o) { IMG[o] = !IMG[o]; imgPintar(); }
   function imgCompartir(guardarSolo) {
     var c = cuentaPorClave(IMG.k); if (!c) return;
     var quienes = IMG.quien === 'cada' ? c.personas.map(function (p) { return p.n; }) : [IMG.quien === 'todos' ? null : IMG.quien];
-    var nom = function (n) { return ('Cuenta ' + c.g + ' ' + c.mes + (n ? ' ' + n : '')).replace(/[^\wÁÉÍÓÚÑáéíóúñü .-]/g, '').replace(/\s+/g, '_') + '.png'; };
+    var nom = function (n) { return ((c.suelta ? 'Pendiente ' + c.personas[0].n + ' ' + C.isoDia(new Date()) : 'Cuenta ' + c.g + ' ' + c.mes + (n ? ' ' + n : ''))).replace(/[^\wÁÉÍÓÚÑáéíóúñü .-]/g, '').replace(/\s+/g, '_') + '.png'; };
     Promise.all(quienes.map(function (n) {
       return new Promise(function (res) { dibujarCuenta(c, n, { yo: IMG.yo, ab: IMG.ab }).toBlob(function (b) { res({ b: b, nombre: nom(n) }); }, 'image/png'); });
     })).then(function (l) {
       var files = []; try { files = l.map(function (z) { return new File([z.b], z.nombre, { type: 'image/png' }); }); } catch (e) { files = []; }
       if (!guardarSolo && files.length && navigator.canShare && navigator.canShare({ files: files })) {
-        return navigator.share({ files: files, title: c.g + ' · ' + mesTexto(c.mes) }).catch(function (e) { if (e && e.name !== 'AbortError') l.forEach(function (z) { descargar(z.b, z.nombre, 'image/png'); }); });
+        return navigator.share({ files: files, title: c.suelta ? 'Pendiente de ' + c.personas[0].n : c.g + ' · ' + mesTexto(c.mes) }).catch(function (e) { if (e && e.name !== 'AbortError') l.forEach(function (z) { descargar(z.b, z.nombre, 'image/png'); }); });
       }
       l.forEach(function (z) { descargar(z.b, z.nombre, 'image/png'); });
     });
@@ -2307,7 +2331,7 @@ var App = (function () {
         return '<button class="item" onclick="App.formDeuda(' + it.fila + ',' + it.idx + ')"><span class="ico-cat" style="background:color-mix(in srgb, #5B8DEF 18%, transparent)">🤝</span><span class="cuerpo"><span class="nombre" style="display:block">' + esc(tit) + '</span>' +
           '<span class="det" style="display:block">' + (it.titulo && banco && banco !== tit ? esc(banco) + ' · ' : '') + fechaCorta(it.fecha) + (parc ? ' · abonó ' + txt(it.abonado, it.moneda) + ' de ' + txt(it.total, it.moneda) : '') + (it.nota && !parc ? ' · ' + esc(it.nota) : '') + (it.cuenta ? ' · ' + esc(etiquetaCuenta(it.cuenta)) : '') + '</span>' +
           (parc ? '<span class="barra-md"><i style="width:' + Math.min(100, Math.round(it.abonado / it.total * 100)) + '%"></i></span>' : '') + '</span><span class="monto"><b>' + din(it.monto, it.moneda) + '</b><span class="origen">' + (parc ? 'falta' : 'pendiente') + '</span></span></button>';
-      }).join('') + '</div><div class="chips" style="margin:4px 0 10px"><button class="chip on" onclick="App.waCobro(\'' + k + '\')">📲 WhatsApp</button><button class="chip" onclick="App.formAbonoPersona(\'' + k + '\',0,\'\')">＋ Abono</button><button class="chip" onclick="App.formAbonoPersona(\'' + k + '\',1,\'\')">✓ Cobrado</button></div>';
+      }).join('') + '</div><div class="chips" style="margin:4px 0 10px"><button class="chip on" onclick="App.waCobro(\'' + k + '\')">📲 WhatsApp</button><button class="chip" onclick="App.formImagenSuelta(\'' + k + '\')">📷 Imagen</button><button class="chip" onclick="App.formAbonoPersona(\'' + k + '\',0,\'\')">＋ Abono</button><button class="chip" onclick="App.formAbonoPersona(\'' + k + '\',1,\'\')">✓ Cobrado</button></div>';
     });
     if (md.personas.length > 1) h += '<div class="chips" style="margin:0 0 6px"><button class="chip" onclick="App.waCobroTodos()">📲 Mensaje para todos los que me deben</button><button class="chip" onclick="App.copiarCobro()">📋 Copiar</button></div>';
     h += htmlCobradas(md, cg);
@@ -6686,7 +6710,7 @@ var App = (function () {
     encolar('guardarPreferencias', [parcial], desc || 'Guardar ajustes');
     cfgSW();
   }
-  function miNombre() { var n = guardado('mf-mi-nombre', ''); if (n) return n; var c = (AJ && AJ.correo) || ''; c = c.split('@')[0].replace(/[._\d]+/g, ' ').trim().split(' ')[0] || 'Yo'; return c.charAt(0).toUpperCase() + c.slice(1); }
+  function miNombre() { var n = (PREFS().miNombre || '') || guardado('mf-mi-nombre', ''); if (n) return n; var c = (AJ && AJ.correo) || ''; c = c.split('@')[0].replace(/[._\d]+/g, ' ').trim().split(' ')[0] || 'Yo'; return c.charAt(0).toUpperCase() + c.slice(1); }
 
   // ---------------------------------------------------------------- SALARIO
   var FREC = [['bisemanal', 'Cada 2 semanas'], ['semanal', 'Cada semana'], ['quincenal', 'Quincenal (2 días del mes)'], ['mensual', 'Mensual']];
@@ -7051,9 +7075,18 @@ var App = (function () {
     pasoAc(1, 'act');
     var base = location.href.split(/[?#]/)[0].replace(/[^/]*$/, '');
     var fijar = AJ.actualizacion && AJ.actualizacion.base ? Promise.resolve() : llamar('fijarUrlActualizacion', [base]);
-    return fijar.then(function () { pasoAc(1, 'hecho'); pasoAc(2, 'act'); msgAc('Instalando el servidor ' + esc(verNueva.servidor) + '… (puede tardar un minuto)'); return llamar('actualizarServidor'); })
+    return fijar.then(function () { pasoAc(1, 'hecho'); pasoAc(2, 'act'); msgAc('Instalando el servidor ' + esc(verNueva.servidor) + '… (puede tardar un minuto)'); return instalarConReintento(0); })
       .then(function (r) { pasoAc(2, 'hecho'); AJ.version = r.version; if (AJ.actualizacion) AJ.actualizacion.anterior = r.anterior; return 'ok'; })
       .catch(function (e) { var m = e.message || String(e); if (/API_DESACTIVADA/.test(m)) { guardar('mf-srv-manual', '1'); m = 'MANUAL'; } pasoAc(2, 'mal'); servidorGuiado(m); return 'guiado'; });
+  }
+  /** v2.30.0: si el servidor está ocupado (leyendo correos), espera y vuelve a intentar solo, hasta 3 veces */
+  function instalarConReintento(n) {
+    return llamar('actualizarServidor').catch(function (e) {
+      var m = (e && e.message) || String(e);
+      if (n >= 3 || !/candado|lock|ocupado|timed out|tiempo de espera/i.test(m)) throw e;
+      msgAc('El servidor está ocupado revisando correos. Vuelvo a intentar en 20 segundos… (' + (n + 1) + ' de 3)');
+      return new Promise(function (r) { setTimeout(r, 20000); }).then(function () { msgAc('Instalando el servidor ' + esc(verNueva.servidor) + '…'); return instalarConReintento(n + 1); });
+    });
   }
   function servidorGuiado(motivo) {
     if (motivo === 'MANUAL') {
@@ -7450,7 +7483,7 @@ var App = (function () {
   }
   function guardarMenuLista() {
     var n = val('ml-n').trim(), yo = val('ml-yo').trim();
-    if (yo) guardar('mf-mi-nombre', yo.slice(0, 30));
+    if (yo) { guardar('mf-mi-nombre', yo.slice(0, 30)); if (yo !== PREFS().miNombre) guardarPrefs({ miNombre: yo.slice(0, 30) }, 'Tu nombre'); }
     if (n && n !== LISTA.nombre) { LISTA.nombre = n; listaOp({ t: 'renombrar', nombre: n }, 'Renombrar lista'); }
     if ($('ml-personas')) { var ps = val('ml-personas').split(',').map(function (x) { return x.trim(); }).filter(String); if (ps.join('|') !== (LISTA.personas || []).join('|')) listaOp({ t: 'personas', personas: ps }, 'Personas de la lista'); }
     cerrar(); pintar();
@@ -9485,7 +9518,7 @@ var App = (function () {
     tema: setTema, temaAuto: setTemaAuto, letra: setLetra, alternarTema: alternarTema, privado: setPrivado,
     formRapido: formRapido, rapTecla: rapTecla, rapTipo: rapTipo, rapMoneda: rapMoneda, rapCuenta: rapCuenta, rapFrecuente: rapFrecuente, rapDetalles: rapDetalles, rapGuardar: rapGuardar, rapPegar: rapPegar,
     leerMensajeBanco: leerMensajeBanco, formAcciones: formAcciones, formInicio: formInicio, moverWidget: moverWidget, alternarWidget: alternarWidget, restaurarInicio: restaurarInicio,
-    vistaTC: setVistaTC, agregarSubSAFI: agregarSubSAFI, elegirArchivo: elegirArchivo, guardarComprobante: guardarComprobante, difFondo: difFondo, guardarEstadoFondos: guardarEstadoFondos, formSaldoTarjeta: formSaldoTarjeta, guardarSaldoTarjeta: guardarSaldoTarjeta, cobrar: cobrar, noCobro: noCobro, formDeuda: formDeuda, formPagoDeuda: formPagoDeuda, pdElegir: pdElegir, pdAplicar: pdAplicar, waCobro: waCobro, waCobroTodos: waCobroTodos, copiarCobro: copiarCobro, formAbono: formAbono, formAbonoPersona: formAbonoPersona, abMoneda: abMoneda, guardarAbono: guardarAbono, formDividir: formDividir, formCuentaG: formCuentaG, formCobrarCuenta: formCobrarCuenta, waCuenta: waCuenta, copiarCuenta: copiarCuenta, formImagenCuenta: formImagenCuenta, imgQuien: imgQuien, imgOp: imgOp, imgCompartir: imgCompartir, formDivSel: formDivSel, dgGrupo: dgGrupo, dgGuardar: dgGuardar, formSumarCuenta: formSumarCuenta, smMarcar: smMarcar, smGuardar: smGuardar, dvT: dvT, dvYo: dvYo, dvModo: dvModo, dvQuien: dvQuien, dvOtro: dvOtro, dvAgregar: dvAgregar, dvMonto: dvMonto, dvMio: dvMio, dvCompletar: dvCompletar, dvGrupo: dvGrupo, dvQuitarGrupo: dvQuitarGrupo, dvGuardarGrupo: dvGuardarGrupo, dvGuardar: dvGuardar, dvDeshacer: dvDeshacer, deudaPagada: deudaPagada, deudaEraMia: deudaEraMia, limpiarCalc: function () { limpiarCalc(); calcVista = 'datos'; window.scrollTo(0, 0); pintar(); toast('Calculadora limpia'); }, claseCalc: claseCalc, alEscribirTasa: alEscribirTasa, buscarAjuste: buscarAjuste, pleg: function (id, abierto) { plegAbierto[id] = abierto; }, grupoAj: function (id, abierto) { grupoAj[id] = abierto; },
+    vistaTC: setVistaTC, agregarSubSAFI: agregarSubSAFI, elegirArchivo: elegirArchivo, guardarComprobante: guardarComprobante, difFondo: difFondo, guardarEstadoFondos: guardarEstadoFondos, formSaldoTarjeta: formSaldoTarjeta, guardarSaldoTarjeta: guardarSaldoTarjeta, cobrar: cobrar, noCobro: noCobro, formDeuda: formDeuda, formPagoDeuda: formPagoDeuda, pdElegir: pdElegir, pdAplicar: pdAplicar, waCobro: waCobro, waCobroTodos: waCobroTodos, copiarCobro: copiarCobro, formAbono: formAbono, formAbonoPersona: formAbonoPersona, abMoneda: abMoneda, guardarAbono: guardarAbono, formDividir: formDividir, formCuentaG: formCuentaG, formImagenSuelta: formImagenSuelta, imgYo: imgYo, formCobrarCuenta: formCobrarCuenta, waCuenta: waCuenta, copiarCuenta: copiarCuenta, formImagenCuenta: formImagenCuenta, imgQuien: imgQuien, imgOp: imgOp, imgCompartir: imgCompartir, formDivSel: formDivSel, dgGrupo: dgGrupo, dgGuardar: dgGuardar, formSumarCuenta: formSumarCuenta, smMarcar: smMarcar, smGuardar: smGuardar, dvT: dvT, dvYo: dvYo, dvModo: dvModo, dvQuien: dvQuien, dvOtro: dvOtro, dvAgregar: dvAgregar, dvMonto: dvMonto, dvMio: dvMio, dvCompletar: dvCompletar, dvGrupo: dvGrupo, dvQuitarGrupo: dvQuitarGrupo, dvGuardarGrupo: dvGuardarGrupo, dvGuardar: dvGuardar, dvDeshacer: dvDeshacer, deudaPagada: deudaPagada, deudaEraMia: deudaEraMia, limpiarCalc: function () { limpiarCalc(); calcVista = 'datos'; window.scrollTo(0, 0); pintar(); toast('Calculadora limpia'); }, claseCalc: claseCalc, alEscribirTasa: alEscribirTasa, buscarAjuste: buscarAjuste, pleg: function (id, abierto) { plegAbierto[id] = abierto; }, grupoAj: function (id, abierto) { grupoAj[id] = abierto; },
     alternarBuscar: alternarBuscar, formFiltros: formFiltros, aplicarFiltros: aplicarFiltros, limpiarFiltros: limpiarFiltros, verComprasDe: verComprasDe, alternarTarjeta: alternarTarjeta, recordatorios: setRecordatorios, pruebaRecordatorio: pruebaRecordatorio,
     formPIN: formPIN, guardarPIN: guardarPIN, tecla: tecla,
     usarHuella: usarHuella, alternarHuella: alternarHuella, activarHuella: activarHuella,

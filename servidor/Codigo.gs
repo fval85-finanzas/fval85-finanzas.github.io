@@ -2926,7 +2926,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.29.0';
+var VERSION_APP = '2.30.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -3531,8 +3531,13 @@ function compararVersion_(a, b) {
 }
 
 /** Baja el código nuevo, lo verifica, guarda cuál versión estaba y actualiza la MISMA implementación (la URL /exec no cambia). */
+function conBloqueoLargo_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(60000)) throw new Error('El servidor está ocupado revisando correos (candado). Probá en un minuto.');
+  try { return fn(); } finally { lock.releaseLock(); }
+}
 function actualizarServidor_() {
-  return conBloqueo_(function () {
+  return conBloqueoLargo_(function () {   // v2.30.0: espera hasta 60 s si se están leyendo correos
     var base = props_().getProperty('URL_ACTUALIZACION');
     if (!base) throw new Error('SIN_URL');
     var v = JSON.parse(UrlFetchApp.fetch(base + 'version.json?t=' + Date.now()).getContentText());
