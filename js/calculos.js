@@ -183,14 +183,15 @@ var Calc = (function () {
       var mon = m.moneda === 'USD' ? 'USD' : 'CRC';
       if (m.tipo === 'Ingreso') { if (!esCobro(m) && !esFamilia(m)) r.ingresos[mon] += m.monto; return; }   // v2.18: una devolución en la tarjeta de la familia no es ingreso tuyo
       if (m.tipo !== 'Gasto' || m.para || esFamilia(m) || efectivoPropioViaje(m)) return;     // v2.10.6: tarjetas de la familia solo cuentan en viajes · v2.2: lo comprado para otra persona no es gasto mío
-      r.gastos[mon] += m.monto;
+      var mp = miParte(m);   // v2.27.0: si el cargo se dividió, solo cuenta tu parte
+      r.gastos[mon] += mp;
       if (!m.categoria) r.porRevisar++;
       var cat = m.categoria || 'Sin categoría';
       r.porCategoria[cat] = r.porCategoria[cat] || { CRC: 0, USD: 0 };
-      r.porCategoria[cat][mon] += m.monto;
+      r.porCategoria[cat][mon] += mp;
       if (m.cuenta) {
         r.porCuenta[m.cuenta] = r.porCuenta[m.cuenta] || { CRC: 0, USD: 0, cuotasTC: { CRC: 0, USD: 0 } };
-        r.porCuenta[m.cuenta][mon] += m.monto;
+        r.porCuenta[m.cuenta][mon] += mp;
       }
     });
     d.tasaCero.forEach(function (t) {
@@ -626,17 +627,63 @@ var Calc = (function () {
     r.USD = r.base.USD + r.sube.USD - r.baja.USD;
     return r;
   }
-  /** Compras hechas para otras personas que todavía no te pagaron, y posibles pagos (ingresos por el mismo monto). */
+  // ---------------- v2.27.0: dividir un cargo entre varias personas ----------------
+  function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+  /** Lo que otras personas le deben a este movimiento: [{ n: nombre, m: parte, ab: [{ f, m, i }] }] (columna "División", JSON) */
+  function division(m) {
+    if (!m || !m.division) return [];
+    var a = [];
+    try { var j = JSON.parse(m.division); a = Array.isArray(j) ? j : (j && j.p) || []; } catch (e) { return []; }
+    return a.filter(function (x) { return x && x.n && Number(x.m) > 0; }).map(function (x) {
+      return { n: String(x.n).trim(), m: r2(x.m), ab: (x.ab || []).map(function (b) { return { f: b.f || '', m: r2(b.m), i: b.i || 0 }; }).filter(function (b) { return b.m > 0; }) };
+    });
+  }
+  function abonado(x) { return r2((x.ab || []).reduce(function (s, b) { return s + b.m; }, 0)); }
+  function restoDe(x) { return Math.max(0, r2(x.m - abonado(x))); }
+  /** Lo que de verdad es tuyo de un gasto: el monto menos lo que pusieron los demás */
+  function miParte(m) {
+    if (!m || m.tipo !== 'Gasto') return m ? m.monto : 0;
+    var dv = division(m); if (!dv.length) return m.monto;
+    return Math.max(0, r2(m.monto - dv.reduce(function (s, x) { return s + x.m; }, 0)));
+  }
+  /**
+   * Reparte `total` entre `n` partes en centavos; el sobrante de centavos va a la última.
+   * (₡10.000 entre 3 → 3.333,33 · 3.333,33 · 3.333,34)
+   */
+  function partesIguales(total, n) {
+    n = Math.max(1, Math.floor(n)); var c = Math.round(total * 100), base = Math.floor(c / n), out = [];
+    for (var i = 0; i < n; i++) out.push(base / 100);
+    out[n - 1] = r2((c - base * (n - 1)) / 100);
+    return out;
+  }
+  /** Una deuda por persona y por cargo: { fila, nombre, total, abonado, monto (lo que falta), idx (-1 = «para otra persona» viejo), mov, moneda, … } */
+  function deudasDe(d) {
+    var pend = [], hechas = [];
+    (d.movimientos || []).forEach(function (m) {
+      if (esFamilia(m) || m.tipo === 'Ingreso') return;
+      var base = { fila: m.fila, fecha: m.fecha, comercio: m.comercio, nota: m.nota, cuenta: m.cuenta, moneda: m.moneda, mov: m };
+      if (m.para) {
+        var it = Object.assign({}, base, { nombre: m.para.trim(), total: m.monto, abonado: m.cobro ? m.monto : 0, monto: m.cobro ? 0 : m.monto, idx: -1 });
+        (m.cobro ? hechas : pend).push(it); return;
+      }
+      division(m).forEach(function (x, i) {
+        var re = restoDe(x), it = Object.assign({}, base, { nombre: x.n, total: x.m, abonado: abonado(x), monto: re, idx: i, abonos: x.ab });
+        (re > 0.004 ? pend : hechas).push(it);
+      });
+    });
+    var porFecha = function (a, b) { return new Date(b.fecha) - new Date(a.fecha); };
+    return { pend: pend.sort(porFecha), hechas: hechas.sort(porFecha) };
+  }
+  /** Lo que te deben (cargos para otras personas o divididos) y posibles pagos (ingresos que coinciden). */
   function meDeben(d) {
-    var pend = (d.movimientos || []).filter(function (m) { return m.para && m.tipo !== 'Ingreso' && !m.cobro && !esFamilia(m); })
-      .sort(function (a, b) { return new Date(b.fecha) - new Date(a.fecha); });
+    var dd = deudasDe(d), pend = dd.pend;
     var total = { CRC: 0, USD: 0 }, personas = {};
-    pend.forEach(function (m) {
-      var mon = m.moneda === 'USD' ? 'USD' : 'CRC';
-      total[mon] += m.monto;
-      var k = m.para.trim().toLowerCase();
-      personas[k] = personas[k] || { nombre: m.para.trim(), CRC: 0, USD: 0, movs: [] };
-      personas[k][mon] += m.monto; personas[k].movs.push(m);
+    pend.forEach(function (it) {
+      var mon = it.moneda === 'USD' ? 'USD' : 'CRC';
+      total[mon] += it.monto;
+      var k = it.nombre.toLowerCase();
+      personas[k] = personas[k] || { nombre: it.nombre, CRC: 0, USD: 0, movs: [] };
+      personas[k][mon] += it.monto; personas[k].movs.push(it);
     });
     var sugerencias = [];
     (d.movimientos || []).forEach(function (ing) {
@@ -648,12 +695,30 @@ var Calc = (function () {
         var una = previas.filter(function (m) { return Math.abs(m.monto - ing.monto) < 0.5; })[0];
         var suma = previas.reduce(function (s, m) { return s + m.monto; }, 0);
         var deudas = una ? [una] : Math.abs(suma - ing.monto) < 0.5 ? previas : null;
-        var porNombre = k.length >= 3 && txt.indexOf(k) >= 0;
-        if (deudas) sugerencias.push({ ingreso: ing, persona: p.nombre, deudas: deudas, porNombre: porNombre });
+        var porNombre = k.length >= 3 && txt.indexOf(k) >= 0, abono = false;
+        if (!deudas && porNombre) { deudas = previas; abono = true; }   // v2.27.0: pagó una parte (o más): se aplica como abono, de la más vieja a la más nueva
+        if (deudas) sugerencias.push({ ingreso: ing, persona: p.nombre, deudas: deudas, porNombre: porNombre, abono: abono });
       });
     });
     sugerencias.sort(function (a, b) { return (b.porNombre ? 1 : 0) - (a.porNombre ? 1 : 0) || new Date(b.ingreso.fecha) - new Date(a.ingreso.fecha); });
-    return { lista: pend, total: total, personas: Object.keys(personas).map(function (k) { return personas[k]; }), sugerencias: sugerencias };
+    return { lista: pend, total: total, personas: Object.keys(personas).map(function (k) { return personas[k]; }), sugerencias: sugerencias, cobradas: dd.hechas };
+  }
+  /**
+   * Cómo se aplica un pago (ingreso) a lo que debe una persona: de la deuda más vieja a la más nueva, en la misma moneda.
+   * Los «para otra persona» viejos solo se cierran completos. Devuelve { pasos: [{ it, monto, completa }], aplicado, sobra, saltadas }
+   */
+  function planPago(d, ing, persona) {
+    var md = meDeben(d), k = String(persona || '').trim().toLowerCase(), p = md.personas.filter(function (x) { return x.nombre.toLowerCase() === k; })[0];
+    var plan = { pasos: [], aplicado: 0, sobra: 0, saltadas: [], debe: 0 }; if (!p) { plan.sobra = ing.monto; return plan; }
+    var items = p.movs.filter(function (it) { return it.moneda === ing.moneda; }).sort(function (a, b) { return new Date(a.fecha) - new Date(b.fecha); }), left = r2(ing.monto);
+    items.forEach(function (it) { plan.debe = r2(plan.debe + it.monto); });
+    items.forEach(function (it) {
+      if (left <= 0.004) return;
+      if (it.idx < 0) { if (left + 0.004 >= it.monto) { plan.pasos.push({ it: it, monto: it.monto, completa: true }); left = r2(left - it.monto); } else plan.saltadas.push(it); return; }
+      var a = Math.min(it.monto, left); plan.pasos.push({ it: it, monto: r2(a), completa: a + 0.004 >= it.monto }); left = r2(left - a);
+    });
+    plan.sobra = left > 0.004 ? left : 0; plan.aplicado = r2(ing.monto - plan.sobra);
+    return plan;
   }
 
   /** v2.4: filas de la hoja Sobres que no son sobres (totales, notas al pie) */
@@ -966,7 +1031,7 @@ var Calc = (function () {
     });
     return r;
   }
-  function textoBusqueda(m) { return [m.comercio, m.lugar, m.categoria, m.cuenta, m.sobre, m.nota, m.tipo, m.para].join(' ').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
+  function textoBusqueda(m) { return [m.comercio, m.lugar, m.categoria, m.cuenta, m.sobre, m.nota, m.tipo, m.para, m.division].join(' ').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
   function coincide(m, b) {
     var f = new Date(m.fecha);
     if (b.desde && f < b.desde) return false;
@@ -1215,7 +1280,7 @@ var Calc = (function () {
       var t = new Date(m.fecha).getTime(); if (t < t0 || t >= t1) return;
       var cat = categoriaPresupuesto(d, m); if (!cat) return;
       var c = cats[cat] = cats[cat] || { cat: cat, gastado: 0, n: 0, compras: [], porPersona: {} };
-      var v = enCRC(d, m.monto, m.moneda), per1 = esFamilia(m) ? personaFamilia(d, familia4(m)) : '', k = esEfectivo(m.cuenta) ? 'Efectivo' : m.cuenta;
+      var v = enCRC(d, miParte(m), m.moneda), per1 = esFamilia(m) ? personaFamilia(d, familia4(m)) : '', k = esEfectivo(m.cuenta) ? 'Efectivo' : m.cuenta;
       c.gastado += v; c.n++; c.compras.push({ mov: m, monto: v, persona: per1 });
       var pe = c.porPersona[per1] = c.porPersona[per1] || { persona: per1, monto: 0, tarjetas: {} };
       pe.monto += v; pe.tarjetas[k] = (pe.tarjetas[k] || 0) + v;
@@ -1260,7 +1325,7 @@ var Calc = (function () {
       if (!m.fecha) return;
       var t = new Date(m.fecha).getTime(); if (t < ini || t >= fin) return;
       var cat = categoriaPresupuesto(d, m);
-      if (cat) r.cats[cat] = (r.cats[cat] || 0) + enCRC(d, m.monto, m.moneda) / n;
+      if (cat) r.cats[cat] = (r.cats[cat] || 0) + enCRC(d, miParte(m), m.moneda) / n;
       if ((m.tipo === 'Inversión' || m.tipo === 'Retiro de fondo') && m.subcuenta) r.inv[m.subcuenta] = (r.inv[m.subcuenta] || 0) + (m.tipo === 'Inversión' ? 1 : -1) * m.monto / n;
       if (esSalario(m)) r.salario += enCRC(d, m.monto, m.moneda) / n;
     });
@@ -1322,7 +1387,7 @@ var Calc = (function () {
     sobres: sobres, dinero: dinero, leerNumero: leerNumero, pct: pct, NO_GASTO: NO_GASTO,
     amortizar: amortizar, cuotaNivelada: cuotaNivelada, planTasaCero: planTasaCero, abonosEnMes: abonosEnMes, tipoAbono: tipoAbono, cuentaTasaCero: cuentaTasaCero,
     esTarjeta: esTarjeta, sentidoSobre: sentidoSobre, analizarSobres: analizarSobres, saldosSobres: saldosSobres, reparto: reparto,
-    fotoCuadre: fotoCuadre, fondos: fondos, sugerirSubcuenta: sugerirSubcuenta, deudaTarjeta: deudaTarjeta, meDeben: meDeben, esCobro: esCobro, esSobreReal: esSobreReal, esCuentaReal: esCuentaReal, TIPO_SACAR: TIPO_SACAR, TIPO_METER: TIPO_METER, esSacarMeter: esSacarMeter, esCompraTarjeta: esCompraTarjeta, sobresAl: sobresAl, esAhorro: esAhorro, origenes: origenes, efectoCuenta: efectoCuenta, quedaEnCuenta: quedaEnCuenta, SERVICIOS_BASE: SERVICIOS_BASE, serviciosConfig: serviciosConfig, cicloServicio: cicloServicio, serviciosEstado: serviciosEstado, serviciosMarcar: serviciosMarcar, movsCuenta: movsCuenta, efectosCuentas: efectosCuentas, normNom: normNom, leerDesde: leerDesde, entraTransferencia: entraTransferencia, saldoCuenta: saldoCuenta, historialSobre: historialSobre, saldosMensualesSobre: saldosMensualesSobre, leerBusqueda: leerBusqueda, coincide: coincide, rangoPeriodo: rangoPeriodo, ultimoCorte: ultimoCorte, presupuesto: presupuesto, periodoPresupuesto: periodoPresupuesto, cortesPrefs: cortesPrefs, esDeCorte: esDeCorte, corteDe: corteDe, periodoCorte: periodoCorte, presupuestoCorte: presupuestoCorte, historialCorte: historialCorte, categoriaPresupuesto: categoriaPresupuesto, promediosPresupuesto: promediosPresupuesto, librePresupuesto: librePresupuesto, cuotasAlCorte: cuotasAlCorte, saldoTasaCeroTarjeta: saldoTasaCeroTarjeta, pagosProximos: pagosProximos, porPagarTarjeta: porPagarTarjeta, flotantePrefs: flotantePrefs, claveFlot: claveFlot, diasFlotante: diasFlotante, corteCompra: corteCompra, flotantesTarjeta: flotantesTarjeta, finCorteDe: finCorteDe, corteSiguiente: corteSiguiente, isoDia: isoDia, FLOT_DEF: FLOT_DEF, tarjetaDesconocida: tarjetaDesconocida, fechasSalario: fechasSalario, esSalario: esSalario, viaje: viaje, enViaje: enViaje, categoriaViaje: categoriaViaje, marcaViaje: marcaViaje, esEfectivo: esEfectivo, esFamilia: esFamilia, efectivoPropioViaje: efectivoPropioViaje, familia4: familia4, personaFamilia: personaFamilia, familiaPrefs: familiaPrefs, SIN_FAMILIA: SIN_FAMILIA, CATS_VIAJE: CATS_VIAJE, aMoneda: aMoneda
+    fotoCuadre: fotoCuadre, fondos: fondos, sugerirSubcuenta: sugerirSubcuenta, deudaTarjeta: deudaTarjeta, meDeben: meDeben, division: division, miParte: miParte, partesIguales: partesIguales, deudasDe: deudasDe, planPago: planPago, abonadoDe: abonado, restoDe: restoDe, esCobro: esCobro, esSobreReal: esSobreReal, esCuentaReal: esCuentaReal, TIPO_SACAR: TIPO_SACAR, TIPO_METER: TIPO_METER, esSacarMeter: esSacarMeter, esCompraTarjeta: esCompraTarjeta, sobresAl: sobresAl, esAhorro: esAhorro, origenes: origenes, efectoCuenta: efectoCuenta, quedaEnCuenta: quedaEnCuenta, SERVICIOS_BASE: SERVICIOS_BASE, serviciosConfig: serviciosConfig, cicloServicio: cicloServicio, serviciosEstado: serviciosEstado, serviciosMarcar: serviciosMarcar, movsCuenta: movsCuenta, efectosCuentas: efectosCuentas, normNom: normNom, leerDesde: leerDesde, entraTransferencia: entraTransferencia, saldoCuenta: saldoCuenta, historialSobre: historialSobre, saldosMensualesSobre: saldosMensualesSobre, leerBusqueda: leerBusqueda, coincide: coincide, rangoPeriodo: rangoPeriodo, ultimoCorte: ultimoCorte, presupuesto: presupuesto, periodoPresupuesto: periodoPresupuesto, cortesPrefs: cortesPrefs, esDeCorte: esDeCorte, corteDe: corteDe, periodoCorte: periodoCorte, presupuestoCorte: presupuestoCorte, historialCorte: historialCorte, categoriaPresupuesto: categoriaPresupuesto, promediosPresupuesto: promediosPresupuesto, librePresupuesto: librePresupuesto, cuotasAlCorte: cuotasAlCorte, saldoTasaCeroTarjeta: saldoTasaCeroTarjeta, pagosProximos: pagosProximos, porPagarTarjeta: porPagarTarjeta, flotantePrefs: flotantePrefs, claveFlot: claveFlot, diasFlotante: diasFlotante, corteCompra: corteCompra, flotantesTarjeta: flotantesTarjeta, finCorteDe: finCorteDe, corteSiguiente: corteSiguiente, isoDia: isoDia, FLOT_DEF: FLOT_DEF, tarjetaDesconocida: tarjetaDesconocida, fechasSalario: fechasSalario, esSalario: esSalario, viaje: viaje, enViaje: enViaje, categoriaViaje: categoriaViaje, marcaViaje: marcaViaje, esEfectivo: esEfectivo, esFamilia: esFamilia, efectivoPropioViaje: efectivoPropioViaje, familia4: familia4, personaFamilia: personaFamilia, familiaPrefs: familiaPrefs, SIN_FAMILIA: SIN_FAMILIA, CATS_VIAJE: CATS_VIAJE, aMoneda: aMoneda
   };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;

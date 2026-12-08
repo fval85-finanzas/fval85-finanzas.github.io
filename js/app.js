@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.26.0';
+  var VERSION_WEB = '2.27.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -211,7 +211,7 @@ var App = (function () {
       if (m.fila) { var o = movF(m.fila); if (o) Object.assign(o, datos); (D.sobresMov || []).forEach(function (x) { if (x.movimiento === m.fila && m.fecha) x.fecha = m.fecha; }); }
       else if (!movF(it.temp)) D.movimientos.push(Object.assign({ fila: it.temp, subcuenta: '', viaje: '' }, datos));
     },
-    marcarMovimiento: function (args) { var o = movF(args[0]); if (o) o[{ 'Subcuenta': 'subcuenta', 'Viaje': 'viaje', 'Para otra persona': 'para', 'Cobro': 'cobro', 'Nota': 'nota', 'Desde': 'desde' }[args[1]] || 'x'] = args[2]; },
+    marcarMovimiento: function (args) { var o = movF(args[0]); if (o) o[{ 'Subcuenta': 'subcuenta', 'Viaje': 'viaje', 'Para otra persona': 'para', 'Cobro': 'cobro', 'Nota': 'nota', 'Desde': 'desde', 'División': 'division' }[args[1]] || 'x'] = args[2]; },
     actualizarSaldoCuenta: function (args) { var c = D.cuentas.filter(function (x) { return x.fila === args[0]; })[0]; if (c) { c.saldoCRC = args[1]; c.saldoUSD = args[2]; c.fechaSaldo = args[3]; } },
     guardarAbonoTC: function (args, it) {
       var x = args[0];
@@ -1843,6 +1843,7 @@ var App = (function () {
     var extra = [cta && cta.ultimos4 ? '••' + esc(cta.ultimos4) : '', hora(m.fecha)].filter(String);
     if (!et && m.cuenta && !(cta && cta.ultimos4)) extra.unshift(esc(m.cuenta));
     var et = m.para && m.tipo !== 'Ingreso' ? '<span class="et-sobre otro">🤝 ' + esc(m.para) + (m.cobro ? ' · pagado' : '') + '</span>' : C.esCobro(m) ? '<span class="et-sobre otro">🤝 ' + esc(m.cobro) + '</span>' : etiquetaSobre(m);
+    if (m.tipo === 'Gasto' && !m.para && C.division(m).length) et = (et ? et + ' ' : '') + '<span class="et-sobre otro">➗ tu parte ' + txt(C.miParte(m), m.moneda) + '</span>';   // v2.27.0
     if (porConfirmar(m)) et = (et ? et + ' ' : '') + '<span class="et-sobre falta">≈ estimado</span>';
     var enSel = selMov && pantalla === 'movimientos';
     return '<button class="item mov' + (esNueva(m) ? ' mov-nueva' : '') + (enSel ? ' modo-sel' + (selMov[m.fila] ? ' sel' : '') : '') + '" onclick="App.formMovimiento(' + m.fila + ')">' + (enSel ? '<span class="sel-ck">' + (selMov[m.fila] ? '✓' : '') + '</span>' : '') + '<span class="ico-cat" style="background:color-mix(in srgb, ' + ic[1] + ' 18%, transparent);color:' + ic[1] + '">' + ic[0] + '</span>' +
@@ -1958,61 +1959,339 @@ var App = (function () {
   }
   var tarjetaAbierta = null;
   function alternarTarjeta(f) { tarjetaAbierta = tarjetaAbierta === f ? -1 : f; pintar(); }
-  // ------------------------------------------------------------ ME DEBEN (v2.2)
+  // ------------------------------------------------------------ ME DEBEN (v2.2 · v2.27.0: dividir, abonos, WhatsApp, pagos por SINPE)
   function sugerenciasCobro() {
     var no = leerJSONSeguro('mf-md-no') || [];
     return C.meDeben(D).sugerencias.filter(function (s) { return no.indexOf(s.ingreso.fila + '|' + s.persona) < 0; });
   }
   function textoDeudas(s) { return s.deudas.length === 1 ? '«' + esc(nombreBonito(s.deudas[0].comercio) || 'compra') + '»' : s.deudas.length + ' compras'; }
+  function fechaDia(dt) { dt = dt ? new Date(dt) : new Date(); if (isNaN(dt)) dt = new Date(); return C.isoDia(dt); }
   function bannerCobro(m) {
     if (m.tipo !== 'Ingreso') return '';
     var s = sugerenciasCobro().filter(function (x) { return x.ingreso.fila === m.fila; })[0];
     if (!s) return '';
-    return '<div class="cobro-sug"><b>🤝 ¿Es el pago de ' + esc(s.persona) + '?</b><span>' + textoDeudas(s) + ' · ' + din(s.ingreso.monto, s.ingreso.moneda) + '</span>' +
-      '<div class="chips"><button class="chip on" onclick="App.cobrar(' + m.fila + ',\'' + esc(s.persona).replace(/'/g, "\\'") + '\',true)">Sí, ya me pagó</button><button class="chip" onclick="App.noCobro(' + m.fila + ',\'' + esc(s.persona).replace(/'/g, "\\'") + '\')">No</button></div></div>';
+    return '<div class="cobro-sug"><b>🤝 ¿Es el pago de ' + esc(s.persona) + '?</b><span>' + textoDeudas(s) + ' · ' + din(s.ingreso.monto, s.ingreso.moneda) + (s.abono ? ' · se aplica como abono' : '') + '</span>' +
+      '<div class="chips"><button class="chip on" onclick="App.cobrar(' + m.fila + ',\'' + q(s.persona) + '\',true)">Sí, ya me pagó</button><button class="chip" onclick="App.noCobro(' + m.fila + ',\'' + q(s.persona) + '\')">No</button></div></div>';
+  }
+  /** Aplica el plan de C.planPago: abonos en la división (o «Cobro» en los de antes) y marca el ingreso como pago (no es ingreso tuyo). ing.fila = 0 → abono a mano, sin ingreso. */
+  function aplicarPlan(ing, persona, plan) {
+    var dia = fechaDia(ing.fecha), porMov = {};
+    plan.pasos.forEach(function (p) {
+      if (p.it.idx < 0) { encolar('marcarMovimiento', [p.it.fila, 'Cobro', 'Pagado ' + fechaCorta(ing.fecha || new Date().toISOString()) + (ing.fila ? ' · ingreso fila ' + ing.fila : ' · a mano'), { monto: p.it.mov.monto }], 'Cobrado a ' + persona + ': ' + (p.it.comercio || 'compra')); return; }
+      var g = porMov[p.it.fila] = porMov[p.it.fila] || { mov: p.it.mov, dv: C.division(p.it.mov) };
+      g.dv[p.it.idx].ab.push({ f: dia, m: p.monto, i: ing.fila || 0 });
+    });
+    Object.keys(porMov).forEach(function (k) { var g = porMov[k]; encolar('marcarMovimiento', [g.mov.fila, 'División', JSON.stringify(g.dv), { monto: g.mov.monto }], 'Abono de ' + persona + ': ' + (g.mov.comercio || 'compra')); });
+    if (ing.fila) encolar('marcarMovimiento', [ing.fila, 'Cobro', 'Pago de ' + persona + (plan.sobra > 0.004 ? ' · sobraron ' + txt(plan.sobra, ing.moneda) + ' sin aplicar' : ''), { monto: ing.monto }], 'Ingreso es pago de ' + persona);
+  }
+  function msgPlan(persona, plan, mon) {
+    var completa = plan.pasos.length && plan.pasos.every(function (p) { return p.completa; }) && plan.aplicado + 0.004 >= plan.debe;
+    return '✅ ' + persona + (completa ? ' ya te pagó' : ' abonó ' + txt(plan.aplicado, mon)) + '.';
   }
   function cobrar(ingFila, persona, desdeAsignar) {
-    var s = C.meDeben(D).sugerencias.filter(function (x) { return x.ingreso.fila === ingFila && x.persona === persona; })[0];
-    if (!s) return toast('Ya no encuentro esa deuda.');
-    var hoyTxt = fechaCorta(new Date().toISOString());
-    s.deudas.forEach(function (d0) { encolar('marcarMovimiento', [d0.fila, 'Cobro', 'Pagado ' + hoyTxt + ' · ingreso fila ' + ingFila, { monto: d0.monto }], 'Cobrado a ' + persona + ': ' + (d0.comercio || 'compra')); });
-    encolar('marcarMovimiento', [ingFila, 'Cobro', 'Pago de ' + persona, { monto: s.ingreso.monto }], 'Ingreso es pago de ' + persona);
-    hecho('✅ ' + persona + ' ya te pagó. Ese ingreso no cuenta como tuyo.');
+    var ing = movPorFila(ingFila); if (!ing) return toast('Ya no encuentro ese ingreso.');
+    var plan = C.planPago(D, ing, persona);
+    if (!plan.pasos.length) return toast('Ya no encuentro esa deuda.');
+    aplicarPlan(ing, persona, plan);
+    hecho(msgPlan(persona, plan, ing.moneda) + ' Ese ingreso no cuenta como tuyo.' + (plan.sobra > 0.004 ? ' Sobraron ' + txt(plan.sobra, ing.moneda) + ' sin aplicar.' : ''));
     if (desdeAsignar) setTimeout(function () { formAsignar(ingFila); toast('Ahora asigná esa plata a un sobre (por ejemplo, el de pagar tarjetas).', 4500); }, 400);
   }
   function noCobro(ingFila, persona) { var no = leerJSONSeguro('mf-md-no') || []; no.push(ingFila + '|' + persona); guardar('mf-md-no', JSON.stringify(no)); if ($('velo').classList.contains('abierto')) formAsignar(ingFila); pintar(); }
+  // ---- Para revisar: «¿Es el pago de…?»
+  function htmlCobroRev(a, cab) {
+    var s = a.s, ing = a.mov, otras = sugerenciasCobro().filter(function (x) { return x.ingreso.fila === ing.fila && x.persona !== s.persona; });
+    var q1 = 'Te entró un pago de <b>' + txt(ing.monto, ing.moneda) + '</b>' + (s.porNombre ? ' de alguien que se llama como <b>' + esc(s.persona) + '</b>' : '') + '. ' + (s.abono ? '¿Es un abono de <b>' + esc(s.persona) + '</b>?' : '¿Es el pago de <b>' + esc(s.persona) + '</b> por ' + textoDeudas(s) + '?');
+    return cab + '<div class="rev-q">💰 ' + q1 + '</div><div class="chips">' + chipRev('✓ Sí, es de ' + esc(s.persona), 'App.cobrar(' + ing.fila + ',\'' + q(s.persona) + '\')', true) +
+      otras.map(function (x) { return chipRev('Es de ' + esc(x.persona), 'App.cobrar(' + ing.fila + ',\'' + q(x.persona) + '\')'); }).join('') +
+      chipRev('Otra persona…', 'App.formPagoDeuda(' + ing.fila + ')') + chipRev('No es pago', 'App.noCobro(' + ing.fila + ',\'' + q(s.persona) + '\')') + '</div>';
+  }
+  // ---- A mano: «💰 Es pago de una deuda» (desde el ingreso)
+  var PD = null;
+  function formPagoDeuda(ingFila) {
+    var ing = movPorFila(ingFila); if (!ing) return;
+    if (ing.fila < 0) return toast('Se está guardando en Google; en unos segundos lo podés abrir.');
+    var md = C.meDeben(D), pers = md.personas.filter(function (p) { return p.movs.some(function (it) { return it.moneda === ing.moneda; }); });
+    if (!pers.length) return toast('Nadie te debe en ' + (ing.moneda === 'USD' ? 'dólares' : 'colones') + '. Primero dividí un cargo o marcalo «Para otra persona».', 4500);
+    var sug = sugerenciasCobro().filter(function (x) { return x.ingreso.fila === ingFila; })[0];
+    PD = { fila: ingFila, persona: sug ? sug.persona : (pers.length === 1 ? pers[0].nombre : '') };
+    pdPintar();
+  }
+  function pdPintar() {
+    var ing = movPorFila(PD.fila), md = C.meDeben(D), mon = ing.moneda;
+    var pers = md.personas.filter(function (p) { return p.movs.some(function (it) { return it.moneda === mon; }); });
+    var h = '<div class="suave chico">' + fechaCorta(ing.fecha) + (ing.cuenta ? ' · ' + esc(etiquetaCuenta(ing.cuenta)) : '') + '</div><h2>💰 Es pago de una deuda</h2><div style="font-size:26px;font-weight:800">' + din(ing.monto, mon) + '</div>' +
+      '<div class="suave" style="margin-bottom:6px">' + esc(nombreBonito(ing.comercio) || 'Ingreso') + '</div><div class="suave chico fuerte">¿DE QUIÉN?</div><div class="caja sinpad">' +
+      pers.map(function (p) {
+        var deb = p.movs.filter(function (it) { return it.moneda === mon; }).reduce(function (s, it) { return s + it.monto; }, 0), on = PD.persona === p.nombre;
+        return '<button class="item" onclick="App.pdElegir(\'' + q(p.nombre) + '\')" style="' + (on ? 'outline:2px solid var(--verde);border-radius:12px' : '') + '"><span class="ico-cat" style="background:color-mix(in srgb, #5B8DEF 18%, transparent)">' + (on ? '✓' : '🤝') + '</span><span class="cuerpo"><span class="nombre" style="display:block">' + esc(p.nombre) + '</span>' +
+          '<span class="det" style="display:block">' + p.movs.filter(function (it) { return it.moneda === mon; }).map(function (it) { return esc(nombreBonito(it.comercio) || 'compra'); }).slice(0, 3).join(' · ') + '</span></span><span class="monto"><b>' + din(deb, mon) + '</b><span class="origen">debe</span></span></button>';
+      }).join('') + '</div>';
+    if (PD.persona) {
+      var plan = C.planPago(D, ing, PD.persona), completa = plan.pasos.length && plan.pasos.every(function (p) { return p.completa; }) && plan.aplicado + 0.004 >= plan.debe;
+      h += '<div class="cobro-sug" style="margin-top:10px"><b>' + (plan.pasos.length ? (completa ? esc(PD.persona) + ' paga todo → queda <span class="verde-pos">Cobrado ✓</span>' : esc(PD.persona) + ' abona ' + txt(plan.aplicado, mon) + ' de ' + txt(plan.debe, mon) + ' → le quedan ' + txt(plan.debe - plan.aplicado, mon)) : 'No se puede aplicar a las deudas de ' + esc(PD.persona)) + '</b>' +
+        (plan.sobra > 0.004 ? '<span>Sobran ' + txt(plan.sobra, mon) + ' que no se aplican a ninguna deuda (queda anotado en el ingreso).</span>' : '') +
+        (plan.saltadas.length ? '<span>' + plan.saltadas.length + ' cargo(s) viejos de «Para otra persona» solo se cierran completos.</span>' : '') + '</div>';
+    }
+    h += '<div class="suave chico" style="margin-top:8px">Este ingreso no cuenta como salario ni como ingreso tuyo: es plata que ya habías puesto.</div>' +
+      '<div class="acciones"><button class="btn" id="pd-ok" onclick="App.pdAplicar()"' + (PD.persona && C.planPago(D, ing, PD.persona).pasos.length ? '' : ' disabled') + '>Aplicar pago</button><button class="btn sec" onclick="App.formMovimiento(' + ing.fila + ')">Ver movimiento</button></div>';
+    abrir(h);
+  }
+  function pdElegir(n) { if (!PD) return; PD.persona = n; pdPintar(); }
+  function pdAplicar() {
+    if (!PD || !PD.persona) return toast('Elegí de quién es el pago.');
+    cobrar(PD.fila, PD.persona);
+  }
+  // ---- La pantalla «Me deben»
+  function nombreMon(it) { return it.moneda === 'USD' ? 'USD' : 'CRC'; }
+  function textoCobro(p) {
+    var its = p.movs, tot = {}; its.forEach(function (it) { tot[nombreMon(it)] = (tot[nombreMon(it)] || 0) + it.monto; });
+    var totTxt = Object.keys(tot).map(function (k) { return txt(tot[k], k); }).join(' + ');
+    if (its.length === 1) return 'Hola ' + p.nombre + ' 👋 te toca ' + txt(its[0].monto, its[0].moneda) + ' de ' + (nombreBonito(its[0].comercio) || 'la compra') + ' del ' + fechaCorta(its[0].fecha).replace(/ \d{4}$/, '') + '.';
+    return 'Hola ' + p.nombre + ' 👋 te recuerdo lo pendiente:\n' + its.map(function (it) { return '• ' + (nombreBonito(it.comercio) || 'Compra') + ' (' + fechaCorta(it.fecha).replace(/ \d{4}$/, '') + '): ' + txt(it.monto, it.moneda); }).join('\n') + '\nTotal: ' + totTxt;
+  }
+  function textoCobroTodos() {
+    var md = C.meDeben(D);
+    return 'Pendientes por cobrar 🤝\n' + md.personas.map(function (p) { return '• ' + p.nombre + ': ' + [p.CRC ? txt(p.CRC, 'CRC') : '', p.USD ? txt(p.USD, 'USD') : ''].filter(String).join(' + '); }).join('\n');
+  }
+  function personaPorClave(k) { return C.meDeben(D).personas.filter(function (p) { return p.nombre.toLowerCase() === String(k).toLowerCase(); })[0]; }
+  function waCobro(k) { var p = personaPorClave(k); if (!p) return; window.open('https://wa.me/?text=' + encodeURIComponent(textoCobro(p)), '_blank'); }
+  function waCobroTodos() { window.open('https://wa.me/?text=' + encodeURIComponent(textoCobroTodos()), '_blank'); }
+  function copiarCobro(k) { var t = k ? (personaPorClave(k) ? textoCobro(personaPorClave(k)) : '') : textoCobroTodos(); if (!t) return; try { navigator.clipboard.writeText(t).then(function () { toast('📋 Mensaje copiado'); }, function () { toast('No se pudo copiar.'); }); } catch (e) { toast('No se pudo copiar.'); } }
   function pMeDeben() {
     var md = C.meDeben(D);
     var h = cabSimple('Me deben', 'Compras para otras personas');
     if (!md.lista.length) {
-      h += '<div class="vacio-lindo"><div class="dibujo">🤝</div><b>Nadie te debe nada</b><span>Cuando asignes una compra como <b>Para otra persona</b>, aparece aquí hasta que te paguen.</span></div>';
+      h += '<div class="vacio-lindo"><div class="dibujo">🤝</div><b>Nadie te debe nada</b><span>Cuando dividas un cargo o lo asignes como <b>Para otra persona</b>, aparece aquí hasta que te paguen.</span></div>';
+      if (md.cobradas.length) h += htmlCobradas(md);
       $('p-medeben').innerHTML = h; return;
     }
     h += '<div class="caja" style="gap:4px"><div class="suave chico">Te deben en total</div><div class="fuerte" style="font-size:26px">' + [md.total.CRC ? din(md.total.CRC, 'CRC') : '', md.total.USD ? din(md.total.USD, 'USD') : ''].filter(String).join(' + ') + '</div>' +
-      '<div class="suave chico">' + md.personas.length + ' persona' + (md.personas.length === 1 ? '' : 's') + ' · ' + md.lista.length + ' compra' + (md.lista.length === 1 ? '' : 's') + '</div></div>';
+      '<div class="suave chico">' + md.personas.length + ' persona' + (md.personas.length === 1 ? '' : 's') + ' · ' + md.lista.length + ' deuda' + (md.lista.length === 1 ? '' : 's') + '</div></div>';
     sugerenciasCobro().slice(0, 3).forEach(function (s) {
-      h += '<div class="cobro-sug"><b>Llegó ' + din(s.ingreso.monto, s.ingreso.moneda) + ' · ' + esc(nombreBonito(s.ingreso.comercio) || 'Ingreso') + '</b><span>¿Es el pago de ' + esc(s.persona) + ' (' + textoDeudas(s) + ')?</span>' +
-        '<div class="chips"><button class="chip on" onclick="App.cobrar(' + s.ingreso.fila + ',\'' + esc(s.persona).replace(/'/g, "\\'") + '\')">Sí, ya me pagó</button><button class="chip" onclick="App.noCobro(' + s.ingreso.fila + ',\'' + esc(s.persona).replace(/'/g, "\\'") + '\')">No</button></div></div>';
+      h += '<div class="cobro-sug"><b>Llegó ' + din(s.ingreso.monto, s.ingreso.moneda) + ' · ' + esc(nombreBonito(s.ingreso.comercio) || 'Ingreso') + '</b><span>' + (s.abono ? '¿Es un abono de ' : '¿Es el pago de ') + esc(s.persona) + ' (' + textoDeudas(s) + ')?</span>' +
+        '<div class="chips"><button class="chip on" onclick="App.cobrar(' + s.ingreso.fila + ',\'' + q(s.persona) + '\')">Sí, ya me pagó</button><button class="chip" onclick="App.noCobro(' + s.ingreso.fila + ',\'' + q(s.persona) + '\')">No</button></div></div>';
     });
     md.personas.forEach(function (p) {
-      h += '<div class="seccion">' + esc(p.nombre) + ' · ' + [p.CRC ? txt(p.CRC, 'CRC') : '', p.USD ? txt(p.USD, 'USD') : ''].filter(String).join(' + ') + '</div><div class="caja sinpad">' + p.movs.map(function (m) {
-        return '<button class="item" onclick="App.formDeuda(' + m.fila + ')"><span class="ico-cat" style="background:color-mix(in srgb, #5B8DEF 18%, transparent)">🤝</span><span class="cuerpo"><span class="nombre" style="display:block">' + esc(nombreBonito(m.comercio) || 'Compra') + '</span>' +
-          '<span class="det" style="display:block">' + fechaCorta(m.fecha) + (m.nota ? ' · ' + esc(m.nota) : '') + (m.cuenta ? ' · ' + esc(etiquetaCuenta(m.cuenta)) : '') + '</span></span><span class="monto"><b>' + din(m.monto, m.moneda) + '</b><span class="origen">pendiente</span></span></button>';
-      }).join('') + '</div>';
+      var k = q(p.nombre);
+      h += '<div class="seccion">' + esc(p.nombre) + ' · ' + [p.CRC ? txt(p.CRC, 'CRC') : '', p.USD ? txt(p.USD, 'USD') : ''].filter(String).join(' + ') + '</div><div class="caja sinpad">' + p.movs.map(function (it) {
+        var parc = it.abonado > 0.004 && it.idx >= 0;
+        return '<button class="item" onclick="App.formDeuda(' + it.fila + ',' + it.idx + ')"><span class="ico-cat" style="background:color-mix(in srgb, #5B8DEF 18%, transparent)">🤝</span><span class="cuerpo"><span class="nombre" style="display:block">' + esc(nombreBonito(it.comercio) || 'Compra') + '</span>' +
+          '<span class="det" style="display:block">' + fechaCorta(it.fecha) + (parc ? ' · abonó ' + txt(it.abonado, it.moneda) + ' de ' + txt(it.total, it.moneda) : '') + (it.nota && !parc ? ' · ' + esc(it.nota) : '') + (it.cuenta ? ' · ' + esc(etiquetaCuenta(it.cuenta)) : '') + '</span>' +
+          (parc ? '<span class="barra-md"><i style="width:' + Math.min(100, Math.round(it.abonado / it.total * 100)) + '%"></i></span>' : '') + '</span><span class="monto"><b>' + din(it.monto, it.moneda) + '</b><span class="origen">' + (parc ? 'falta' : 'pendiente') + '</span></span></button>';
+      }).join('') + '</div><div class="chips" style="margin:4px 0 10px"><button class="chip on" onclick="App.waCobro(\'' + k + '\')">📲 WhatsApp</button><button class="chip" onclick="App.formAbonoPersona(\'' + k + '\')">＋ Abono</button><button class="chip" onclick="App.formAbonoPersona(\'' + k + '\',1)">✓ Cobrado</button></div>';
     });
-    h += '<div class="suave chico" style="text-align:center">Estas compras suman a la deuda de la tarjeta, pero no son gasto tuyo. Cuando te paguen, el ingreso tampoco cuenta como tuyo.</div>';
+    if (md.personas.length > 1) h += '<div class="chips" style="margin:0 0 6px"><button class="chip" onclick="App.waCobroTodos()">📲 Mensaje para todos los que me deben</button><button class="chip" onclick="App.copiarCobro()">📋 Copiar</button></div>';
+    h += htmlCobradas(md);
+    h += '<div class="suave chico" style="text-align:center">Estas compras suman a la deuda de la tarjeta, pero tu gasto es solo tu parte. Cuando te paguen, el ingreso tampoco cuenta como tuyo.</div>';
     $('p-medeben').innerHTML = h;
   }
-  function formDeuda(fila) {
+  function htmlCobradas(md) {
+    var lim = Date.now() - 90 * 86400000, l = md.cobradas.filter(function (it) { return it.fecha && new Date(it.fecha).getTime() >= lim; }).slice(0, 8);
+    if (!l.length) return '';
+    return '<div class="seccion">Cobradas hace poco</div><div class="caja sinpad">' + l.map(function (it) {
+      return '<div class="item" style="cursor:default"><span class="ico-cat" style="background:color-mix(in srgb, #3DD68C 18%, transparent)">✓</span><span class="cuerpo"><span class="nombre" style="display:block">' + esc(it.nombre) + ' · ' + esc(nombreBonito(it.comercio) || 'Compra') + '</span>' +
+        '<span class="det" style="display:block">' + fechaCorta(it.fecha) + '</span></span><span class="monto"><b>' + din(it.total, it.moneda) + '</b><span class="origen verde-pos">Cobrado ✓</span></span></div>';
+    }).join('') + '</div>';
+  }
+  function formDeuda(fila, idx) {
     var m = movPorFila(fila); if (!m) return;
-    abrir('<div class="suave chico">' + fechaCorta(m.fecha) + (m.cuenta ? ' · ' + esc(etiquetaCuenta(m.cuenta)) : '') + '</div><h2>' + esc(nombreBonito(m.comercio) || 'Compra') + '</h2>' +
-      '<div style="font-size:26px;font-weight:800">' + din(m.monto, m.moneda) + '</div><div class="suave">Te la debe <b>' + esc(m.para) + '</b>' + (m.nota ? ' · ' + esc(m.nota) : '') + '</div>' +
-      '<div class="acciones"><button class="btn" onclick="App.deudaPagada(' + fila + ')">✅ Ya me pagó</button>' +
-      '<button class="btn sec" onclick="App.deudaEraMia(' + fila + ')">Era mía (quitar de Me deben)</button><button class="btn sec" onclick="App.cerrar()">Cerrar</button></div>' +
-      '<div class="suave chico" style="margin-top:10px">Si te pagó por SINPE y ya llegó el correo, mejor esperá la pregunta "¿Es el pago de…?" para que ese ingreso tampoco cuente como tuyo.</div>');
+    idx = idx === undefined ? -1 : idx;
+    var dv = C.division(m), x = idx >= 0 ? dv[idx] : null, quien = x ? x.n : m.para;
+    var tot = x ? x.m : m.monto, ab = x ? C.abonadoDe(x) : 0, falta = x ? C.restoDe(x) : m.monto;
+    var h = '<div class="suave chico">' + fechaCorta(m.fecha) + (m.cuenta ? ' · ' + esc(etiquetaCuenta(m.cuenta)) : '') + '</div><h2>' + esc(nombreBonito(m.comercio) || 'Compra') + '</h2>' +
+      '<div style="font-size:26px;font-weight:800">' + din(falta, m.moneda) + '</div><div class="suave">Te lo debe <b>' + esc(quien) + '</b>' + (x ? ' · su parte ' + txt(tot, m.moneda) + ' de ' + txt(m.monto, m.moneda) : '') + (m.nota ? ' · ' + esc(m.nota) : '') + '</div>';
+    if (x && x.ab.length) h += '<div class="suave chico fuerte" style="margin-top:10px">ABONOS</div><div class="caja" style="gap:2px">' + x.ab.map(function (b) { return '<div class="fila-ab"><span>' + esc(b.f ? fechaCorta(b.f + 'T12:00:00') : '—') + (b.i ? ' · por SINPE' : ' · a mano') + '</span><b>' + txt(b.m, m.moneda) + '</b></div>'; }).join('') + '</div>';
+    h += '<div class="acciones">' + (x ? '<button class="btn" onclick="App.formAbono(' + fila + ',' + idx + ')">＋ Anotar abono / cobrado</button>' : '<button class="btn" onclick="App.deudaPagada(' + fila + ')">✅ Ya me pagó</button>') +
+      '<button class="btn sec" onclick="App.waCobro(\'' + q(quien) + '\')">📲 WhatsApp</button>' +
+      (x ? '<button class="btn sec" onclick="App.formDividir(' + fila + ')">➗ Editar la división</button>' : '<button class="btn sec" onclick="App.formDividir(' + fila + ')">➗ Dividir entre varias personas</button>') +
+      '<button class="btn sec" onclick="App.deudaEraMia(' + fila + ',' + idx + ')">Era mía (quitar de Me deben)</button><button class="btn sec" onclick="App.cerrar()">Cerrar</button></div>' +
+      '<div class="suave chico" style="margin-top:10px">Si te pagó por SINPE, usá «💰 Es pago de una deuda» en ese ingreso (o esperá la pregunta «¿Es el pago de…?») para que ese ingreso tampoco cuente como tuyo.</div>';
+    abrir(h);
   }
   function deudaPagada(fila) { var m = movPorFila(fila); encolar('marcarMovimiento', [fila, 'Cobro', 'Pagado ' + fechaCorta(new Date().toISOString()) + ' · a mano', { monto: m.monto }], 'Cobrado a ' + m.para + ': ' + (m.comercio || 'compra')); hecho('✅ Marcada como pagada'); }
-  function deudaEraMia(fila) { var m = movPorFila(fila); encolar('marcarMovimiento', [fila, 'Para otra persona', '', { monto: m.monto }], 'Era mía: ' + (m.comercio || 'compra')); hecho('Listo: ahora es gasto tuyo y queda por asignar a un sobre.'); }
+  function deudaEraMia(fila, idx) {
+    var m = movPorFila(fila); idx = idx === undefined ? -1 : idx;
+    if (idx >= 0) {
+      var dv = C.division(m), x = dv[idx]; if (!x) return;
+      if (C.abonadoDe(x) > 0.004) return toast(x.n + ' ya abonó ' + txt(C.abonadoDe(x), m.moneda) + '; no se puede quitar. Editá la división.', 4500);
+      dv.splice(idx, 1);
+      encolar('marcarMovimiento', [fila, 'División', dv.length ? JSON.stringify(dv) : '', { monto: m.monto }], 'Era mía la parte de ' + x.n + ': ' + (m.comercio || 'compra'));
+      return hecho('Listo: esa parte ahora es gasto tuyo.');
+    }
+    encolar('marcarMovimiento', [fila, 'Para otra persona', '', { monto: m.monto }], 'Era mía: ' + (m.comercio || 'compra')); hecho('Listo: ahora es gasto tuyo y queda por asignar a un sobre.');
+  }
+  // ---- Abonos a mano
+  var AB = null;
+  function formAbono(fila, idx) {
+    var m = movPorFila(fila), x = m && C.division(m)[idx]; if (!x) return;
+    AB = { tipo: 'uno', fila: fila, idx: idx };
+    abrir('<h2>Abono de ' + esc(x.n) + '</h2><div class="suave">' + esc(nombreBonito(m.comercio) || 'Compra') + ' · le falta ' + txt(C.restoDe(x), m.moneda) + '</div>' +
+      '<label class="campo"><span>¿Cuánto pagó?</span><input id="ab-monto" data-dinero class="monto" inputmode="decimal" value="' + String(C.restoDe(x)).replace('.', ',') + '"></label>' +
+      '<label class="campo compacto"><span>¿Qué día?</span><input id="ab-fecha" type="date" value="' + localInput() + '"></label>' +
+      '<div class="acciones"><button class="btn" onclick="App.guardarAbono()">Anotar</button><button class="btn sec" onclick="App.formDeuda(' + fila + ',' + idx + ')">Volver</button></div>' +
+      '<div class="suave chico" style="margin-top:8px">Si te pagó por SINPE, mejor aplicá el pago desde ese ingreso (💰 Es pago de una deuda) y no cuenta como ingreso tuyo.</div>');
+  }
+  function formAbonoPersona(k, todo) {
+    var p = personaPorClave(k); if (!p) return;
+    var monedas = ['CRC', 'USD'].filter(function (mo) { return p.movs.some(function (it) { return nombreMon(it) === mo; }); });
+    AB = { tipo: 'persona', nombre: p.nombre, mon: monedas[0] };
+    var tot = function (mo) { return p.movs.filter(function (it) { return nombreMon(it) === mo; }).reduce(function (s, it) { return s + it.monto; }, 0); };
+    abrir('<h2>' + (todo ? 'Cobrado a ' : 'Abono de ') + esc(p.nombre) + '</h2><div class="suave">Debe ' + monedas.map(function (mo) { return txt(tot(mo), mo); }).join(' + ') + '. Se aplica de la deuda más vieja a la más nueva.</div>' +
+      (monedas.length > 1 ? '<div class="chips" id="ab-mon">' + monedas.map(function (mo, i) { return '<button class="chip' + (i === 0 ? ' on' : '') + '" onclick="App.abMoneda(\'' + mo + '\',' + tot(mo) + ')">' + (mo === 'USD' ? 'Dólares' : 'Colones') + '</button>'; }).join('') + '</div>' : '') +
+      '<label class="campo"><span>¿Cuánto pagó?</span><input id="ab-monto" data-dinero class="monto" inputmode="decimal" value="' + (todo ? String(tot(monedas[0])).replace('.', ',') : '') + '" placeholder="0"></label>' +
+      '<label class="campo compacto"><span>¿Qué día?</span><input id="ab-fecha" type="date" value="' + localInput() + '"></label>' +
+      '<div class="acciones"><button class="btn" onclick="App.guardarAbono()">Anotar</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>' +
+      '<div class="suave chico" style="margin-top:8px">Si te pagó por SINPE, mejor aplicá el pago desde ese ingreso (💰 Es pago de una deuda) y no cuenta como ingreso tuyo.</div>');
+  }
+  function abMoneda(mo, tot) { AB.mon = mo; var e = $('ab-monto'); if (e) { e.value = String(tot).replace('.', ','); formatearMontos(); } var c = $('ab-mon'); if (c) Array.prototype.forEach.call(c.children, function (b) { b.classList.toggle('on', b.getAttribute('onclick').indexOf("'" + mo + "'") >= 0); }); }
+  function guardarAbono() {
+    if (!AB) return;
+    var monto = C.leerNumero(val('ab-monto')), f = desdeInput(val('ab-fecha'));
+    if (!(monto > 0)) return toast('Escribí cuánto pagó.');
+    var ing = { fila: 0, monto: monto, fecha: f ? new Date(f).toISOString() : new Date().toISOString(), moneda: 'CRC' }, persona;
+    if (AB.tipo === 'uno') {
+      var m = movPorFila(AB.fila), x = m && C.division(m)[AB.idx]; if (!x) return;
+      persona = x.n; ing.moneda = m.moneda;
+      if (monto > C.restoDe(x) + 0.004) return toast('Eso es más de lo que falta (' + txt(C.restoDe(x), m.moneda) + ').');
+      var dv = C.division(m); dv[AB.idx].ab.push({ f: fechaDia(ing.fecha), m: monto, i: 0 });
+      encolar('marcarMovimiento', [m.fila, 'División', JSON.stringify(dv), { monto: m.monto }], 'Abono de ' + persona + ': ' + (m.comercio || 'compra'));
+      return hecho('✅ Abono de ' + txt(monto, m.moneda) + ' anotado');
+    }
+    persona = AB.nombre; ing.moneda = AB.mon;
+    var plan = C.planPago(D, ing, persona);
+    if (!plan.pasos.length) return toast('No se pudo aplicar a esas deudas.');
+    if (plan.sobra > 0.004) return toast('Eso es más de lo que debe (' + txt(plan.debe, ing.moneda) + ').');
+    aplicarPlan(ing, persona, plan);
+    hecho('✅ ' + persona + ': ' + txt(monto, ing.moneda) + ' anotado');
+  }
+  // ---- ➗ Dividir un cargo entre varias personas
+  var DV = null;
+  function nombresDividir() {
+    var out = [], ya = {}, add = function (n) { n = String(n || '').trim(); if (n && !ya[n.toLowerCase()]) { ya[n.toLowerCase()] = 1; out.push(n); } };
+    (PREFS().divNombres || []).forEach(add);
+    C.meDeben(D).personas.forEach(function (p) { add(p.nombre); });
+    D.movimientos.forEach(function (x) { if (x.para) add(x.para); C.division(x).forEach(function (z) { add(z.n); }); });
+    return out.slice(0, 14);
+  }
+  function formDividir(fila) {
+    var m = movPorFila(fila); if (!m) return;
+    if (fila < 0) return toast('Se está guardando en Google; en unos segundos lo podés abrir.');
+    if (m.tipo !== 'Gasto') return toast('Solo se puede dividir un gasto.');
+    var dv = C.division(m);
+    DV = { fila: fila, modo: 'iguales', yo: true, pers: [], mio: '', legacy: false, otro: false };
+    if (dv.length) { DV.pers = dv.map(function (x) { return { n: x.n, m: String(x.m).replace('.', ',') }; }); DV.modo = 'distintos'; DV.mio = String(C.miParte(m)).replace('.', ','); DV.yo = C.miParte(m) > 0.004; }
+    else if (m.para && !m.cobro) { DV.pers = [{ n: m.para, m: String(m.monto).replace('.', ',') }]; DV.modo = 'distintos'; DV.mio = '0'; DV.yo = false; DV.legacy = true; }
+    dvPintar();
+  }
+  function dvCalc() {
+    var m = movPorFila(DV.fila), tot = m.monto, n = DV.pers.length + (DV.yo ? 1 : 0), r = { tot: tot, mio: 0, partes: [], suma: 0, falta: 0, ok: false };
+    if (DV.modo === 'iguales') {
+      var pt = C.partesIguales(tot, Math.max(1, n)), k = DV.yo ? 1 : 0;
+      r.mio = DV.yo ? pt[0] : 0; r.partes = DV.pers.map(function (p, i) { return pt[k + i] || 0; });
+    } else {
+      r.mio = C.leerNumero(DV.mio) || 0; r.partes = DV.pers.map(function (p) { return C.leerNumero(p.m) || 0; });
+    }
+    r.suma = Math.round((r.mio + r.partes.reduce(function (s, x) { return s + x; }, 0)) * 100) / 100;
+    r.falta = Math.round((tot - r.suma) * 100) / 100;
+    r.ok = DV.pers.length > 0 && Math.abs(r.falta) < 0.005 && r.partes.every(function (x) { return x > 0; });
+    return r;
+  }
+  function dvResumenHtml(c, mon) {
+    var est = Math.abs(c.falta) < 0.005 ? '<span class="verde-pos fuerte">' + txt(c.tot, mon) + ' · Cuadra ✓</span>' : c.falta > 0 ? '<span class="naranja fuerte">Falta ' + txt(c.falta, mon) + '</span>' : '<span class="naranja fuerte">Sobra ' + txt(-c.falta, mon) + '</span>';
+    return '<div class="fila-dv"><span class="suave">Suma</span>' + est + '</div>' +
+      (DV.modo === 'distintos' && Math.abs(c.falta) >= 0.005 && DV.pers.length ? '<div class="chips"><button class="chip" onclick="App.dvCompletar()">Completar con ' + esc(DV.pers[DV.pers.length - 1].n) + '</button>' + (DV.yo ? '<button class="chip" onclick="App.dvCompletar(1)">Completar con lo mío</button>' : '') + '</div>' : '');
+  }
+  function dvPintar() {
+    var m = movPorFila(DV.fila), mon = m.moneda, c = dvCalc(), nombres = nombresDividir(), grupos = PREFS().divGrupos || [], sel = {}; DV.pers.forEach(function (p) { sel[p.n.toLowerCase()] = 1; });
+    var h = '<div class="suave chico">' + fechaCorta(m.fecha) + (m.cuenta ? ' · ' + esc(etiquetaCuenta(m.cuenta)) : '') + '</div><h2>➗ Dividir · ' + esc(nombreBonito(m.comercio) || 'Gasto') + '</h2><div style="font-size:26px;font-weight:800">' + din(m.monto, mon) + '</div>' +
+      '<div class="suave chico fuerte" style="margin-top:10px">¿CON QUIÉN?</div><div class="chips"><button class="chip' + (DV.yo ? ' on' : '') + '" onclick="App.dvYo()">' + (DV.yo ? 'Yo ✓' : 'Yo') + '</button>' +
+      nombres.map(function (n) { var on = sel[n.toLowerCase()]; return '<button class="chip' + (on ? ' on' : '') + '" onclick="App.dvQuien(\'' + q(n) + '\')">' + esc(n) + (on ? ' ✓' : '') + '</button>'; }).join('') +
+      DV.pers.filter(function (p) { return nombres.map(function (n) { return n.toLowerCase(); }).indexOf(p.n.toLowerCase()) < 0; }).map(function (p) { return '<button class="chip on" onclick="App.dvQuien(\'' + q(p.n) + '\')">' + esc(p.n) + ' ✓</button>'; }).join('') +
+      '<button class="chip" onclick="App.dvOtro()">＋ Otro</button></div>';
+    if (DV.otro) h += '<div class="dos-campos" style="align-items:flex-end"><label class="campo compacto"><span>Nombre</span><input id="dv-nombre" placeholder="Ej. Ana" onkeydown="if(event.key===\'Enter\')App.dvAgregar()"></label><button class="btn" style="margin-bottom:6px" onclick="App.dvAgregar()">Agregar</button></div>';
+    if (grupos.length) h += '<div class="chips">' + grupos.map(function (g, i) { return '<button class="chip" onclick="App.dvGrupo(' + i + ')" style="background:var(--verde-claro)">👥 ' + esc(g.n) + ' <span onclick="event.stopPropagation();App.dvQuitarGrupo(' + i + ')" style="opacity:.6;margin-left:4px">✕</span></button>'; }).join('') + '</div>';
+    h += '<div class="chips" style="margin-top:10px"><button class="chip' + (DV.modo === 'iguales' ? ' on' : '') + '" onclick="App.dvModo(\'iguales\')">Partes iguales</button><button class="chip' + (DV.modo === 'distintos' ? ' on' : '') + '" onclick="App.dvModo(\'distintos\')">Montos distintos</button></div>';
+    h += '<div class="caja" id="dv-filas">' + dvFilasHtml(c, mon) + '</div><div id="dv-resumen">' + dvResumenHtml(c, mon) + '</div>';
+    if (DV.pers.length) h += '<div class="dos-campos" style="align-items:flex-end;margin-top:6px"><label class="campo compacto"><span>Guardar este grupo como…</span><input id="dv-grupo" placeholder="Ej. Uber con ' + esc(DV.pers[0].n) + '"></label><button class="btn sec" style="margin-bottom:6px" onclick="App.dvGuardarGrupo()">Guardar</button></div>';
+    h += '<div class="suave chico" style="margin-top:4px">Tu parte queda como gasto tuyo (presupuesto y categoría). Lo de los demás pasa a «Me deben». El movimiento del banco sigue completo.' + (DV.legacy ? ' Este cargo estaba como «Para otra persona»: queda dividido.' : '') + '</div>' +
+      '<div class="acciones"><button class="btn" id="dv-ok" onclick="App.dvGuardar()"' + (c.ok ? '' : ' disabled') + '>Guardar división</button>' +
+      (C.division(m).length ? '<button class="btn sec" onclick="App.dvDeshacer()">Deshacer la división</button>' : '') + '<button class="btn sec" onclick="App.formMovimiento(' + DV.fila + ')">Cancelar</button></div>';
+    abrir(h);
+  }
+  function dvFilasHtml(c, mon) {
+    var ed = DV.modo === 'distintos', fila = function (nombre, extra, valor, onin, idAttr) {
+      return '<div class="fila-dv"><span>' + nombre + extra + '</span>' + (ed ? '<input class="inp-dv" ' + idAttr + ' data-dinero inputmode="decimal" value="' + esc(valor) + '" oninput="' + onin + '">' : '<b>' + txt(valor === '' ? 0 : Number(String(valor).replace(',', '.')), mon) + '</b>') + '</div>';
+    };
+    var h = '';
+    if (DV.yo || ed) h += fila('Yo', ' <span class="tag-dv">tu gasto</span>', ed ? DV.mio : String(c.mio), 'App.dvMio(this.value)', 'id="dv-mio"');
+    DV.pers.forEach(function (p, i) { h += fila(esc(p.n), ed ? ' <button class="x-dv" onclick="App.dvQuien(\'' + q(p.n) + '\')">✕</button>' : '', ed ? p.m : String(c.partes[i]), 'App.dvMonto(' + i + ',this.value)', 'id="dv-p' + i + '"'); });
+    if (!DV.pers.length) h += '<div class="suave chico" style="padding:8px 0">Elegí con quién dividirlo.</div>';
+    return h;
+  }
+  function dvRefrescar() { var m = movPorFila(DV.fila), c = dvCalc(); var r = $('dv-resumen'); if (r) r.innerHTML = dvResumenHtml(c, m.moneda); var b = $('dv-ok'); if (b) b.disabled = !c.ok; }
+  function dvYo() { DV.yo = !DV.yo; if (DV.modo === 'distintos' && DV.yo && !DV.mio) DV.mio = '0'; dvPintar(); }
+  function dvModo(mo) {
+    if (DV.modo === mo) return;
+    if (mo === 'distintos') { var c = dvCalc(); DV.mio = String(c.mio).replace('.', ','); DV.pers.forEach(function (p, i) { p.m = String(c.partes[i]).replace('.', ','); }); }
+    DV.modo = mo; dvPintar();
+  }
+  function dvQuien(n) {
+    var i = -1; DV.pers.forEach(function (p, j) { if (p.n.toLowerCase() === String(n).toLowerCase()) i = j; });
+    if (i >= 0) DV.pers.splice(i, 1); else DV.pers.push({ n: n, m: '' });
+    dvPintar();
+  }
+  function dvOtro() { DV.otro = !DV.otro; dvPintar(); setTimeout(function () { var e = $('dv-nombre'); if (e) e.focus(); }, 60); }
+  function dvAgregar() {
+    var n = val('dv-nombre').trim(); if (!n) return toast('Escribí el nombre.');
+    if (!DV.pers.some(function (p) { return p.n.toLowerCase() === n.toLowerCase(); })) DV.pers.push({ n: n, m: '' });
+    DV.otro = false; dvPintar();
+  }
+  function dvMonto(i, v) { if (DV.pers[i]) DV.pers[i].m = v; dvRefrescar(); }
+  function dvMio(v) { DV.mio = v; dvRefrescar(); }
+  function dvCompletar(mio) {
+    var m = movPorFila(DV.fila), c = dvCalc(), mon = m.moneda;
+    if (mio) DV.mio = String(Math.max(0, Math.round((c.mio + c.falta) * 100) / 100)).replace('.', ',');
+    else { var u = DV.pers[DV.pers.length - 1], v = c.partes[DV.pers.length - 1] + c.falta; u.m = String(Math.max(0, Math.round(v * 100) / 100)).replace('.', ','); }
+    dvPintar();
+  }
+  function dvGrupo(i) { var g = (PREFS().divGrupos || [])[i]; if (!g) return; DV.pers = (g.p || []).map(function (n) { return { n: n, m: '' }; }); DV.yo = g.yo !== false; DV.modo = 'iguales'; dvPintar(); }
+  function dvQuitarGrupo(i) { var l = (PREFS().divGrupos || []).slice(); l.splice(i, 1); guardarPrefs({ divGrupos: l }, 'Borrar grupo de división'); dvPintar(); }
+  function dvGuardarGrupo() {
+    var n = val('dv-grupo').trim(); if (!n) return toast('Ponele un nombre al grupo.');
+    if (!DV.pers.length) return toast('Elegí a alguien primero.');
+    var l = (PREFS().divGrupos || []).filter(function (g) { return g.n.toLowerCase() !== n.toLowerCase(); });
+    l.push({ n: n, p: DV.pers.map(function (p) { return p.n; }), yo: DV.yo }); guardarPrefs({ divGrupos: l }, 'Guardar grupo de división');
+    toast('👥 Grupo guardado'); dvPintar();
+  }
+  function dvGuardar() {
+    var m = movPorFila(DV.fila); if (!m) return;
+    var c = dvCalc();
+    if (!DV.pers.length) return toast('Elegí con quién dividirlo.');
+    if (!c.ok) return toast(c.falta > 0 ? 'Falta repartir ' + txt(c.falta, m.moneda) + '.' : Math.abs(c.falta) >= 0.005 ? 'Sobra ' + txt(-c.falta, m.moneda) + '.' : 'Cada persona debe tener un monto mayor que cero.');
+    var viejo = C.division(m), nuevo = [], i, vistos = {};
+    for (i = 0; i < DV.pers.length; i++) {
+      var p = DV.pers[i], k = p.n.toLowerCase(); if (vistos[k]) return toast('«' + p.n + '» está repetido.'); vistos[k] = 1;
+      var prev = viejo.filter(function (x) { return x.n.toLowerCase() === k; })[0], ab = prev ? prev.ab : [], yaPag = ab.reduce(function (s, b) { return s + b.m; }, 0);
+      if (c.partes[i] + 0.004 < yaPag) return toast(p.n + ' ya abonó ' + txt(yaPag, m.moneda) + '; su parte no puede quedar menor.', 4500);
+      nuevo.push({ n: p.n, m: c.partes[i], ab: ab });
+    }
+    viejo.forEach(function (x) { if (!vistos[x.n.toLowerCase()] && C.abonadoDe(x) > 0.004) { nuevo = null; } });
+    if (!nuevo) return toast('Alguien que ya abonó no se puede quitar de la división.', 4500);
+    var json = JSON.stringify(nuevo.map(function (x) { var o = { n: x.n, m: x.m }; if (x.ab.length) o.ab = x.ab; return o; }));
+    encolar('marcarMovimiento', [m.fila, 'División', json, { monto: m.monto }], 'Dividir ' + (m.comercio || 'gasto') + ' entre ' + (nuevo.length + (c.mio > 0 ? 1 : 0)) + ' · tu parte ' + txt(c.mio, m.moneda));
+    if (DV.legacy) encolar('marcarMovimiento', [m.fila, 'Para otra persona', '', { monto: m.monto }], 'Quitar «Para otra persona» de ' + (m.comercio || 'gasto'));
+    var guardados = (PREFS().divNombres || []).slice(), cambio = false;
+    DV.pers.forEach(function (p) { if (guardados.map(function (n) { return n.toLowerCase(); }).indexOf(p.n.toLowerCase()) < 0) { guardados.push(p.n); cambio = true; } });
+    if (cambio) guardarPrefs({ divNombres: guardados.slice(-30) }, 'Guardar nombres para dividir');
+    hecho('➗ Dividido · tu parte ' + txt(c.mio, m.moneda) + '. Lo demás está en Me deben.');
+  }
+  function dvDeshacer() {
+    var m = movPorFila(DV.fila); if (!m) return;
+    if (C.division(m).some(function (x) { return C.abonadoDe(x) > 0.004; })) return toast('Ya hay abonos anotados; no se puede deshacer. Editá los montos.', 4500);
+    encolar('marcarMovimiento', [m.fila, 'División', '', { monto: m.monto }], 'Deshacer la división de ' + (m.comercio || 'gasto'));
+    if (DV.legacy) { /* sigue como «Para otra persona» */ }
+    hecho('Listo: el cargo vuelve a ser todo tuyo.');
+  }
 
   function formSaldoTarjeta(fila) {
     var c = D.cuentas.filter(function (x) { return x.fila === fila; })[0]; if (!c) return;
@@ -3532,6 +3811,8 @@ var App = (function () {
       (fila ? bloqueSobresDeMov(m) + bloqueViajeDeMov(m) : '') +
       '<div class="acciones"><button class="btn" id="f-guardar" data-fila="' + (fila || 0) + '" onclick="App.guardarMov(' + (fila || 0) + ')">Guardar</button>' +
       (fila && m.tipo === 'Gasto' ? '<button class="btn sec" onclick="App.formTasaCero(' + fila + ')">Pasar a tasa cero</button>' : '') +
+      (fila && m.tipo === 'Gasto' && !C.esFamilia(m) ? '<button class="btn sec" onclick="App.formDividir(' + fila + ')">➗ ' + (C.division(m).length ? 'Editar la división' : 'Dividir entre varias personas') + '</button>' : '') +
+      (fila && m.tipo === 'Ingreso' && !m.cobro && !C.esFamilia(m) ? '<button class="btn sec" onclick="App.formPagoDeuda(' + fila + ')">💰 Es pago de una deuda</button>' : '') +
       (fila ? '<button class="btn peligro" id="f-borrar" onclick="App.borrarMov(' + fila + ')">Eliminar movimiento</button>' : '') +
       '<button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>';
     abrir(h);
@@ -6130,7 +6411,7 @@ var App = (function () {
   }
 
   // ==================================================================== v2.5
-  var SERVIDOR_MIN = '2.25.0';
+  var SERVIDOR_MIN = '2.27.0';
   function cmpVer(a, b) { var x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (var i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; }
   function PREFS() { return (AJ && AJ.prefs) || (D && D.ajustes && D.ajustes.prefs) || leerJSONSeguro('mf-prefs') || {}; }
   function guardarPrefs(parcial, desc) {
@@ -8165,6 +8446,7 @@ var App = (function () {
     // v2.11.0 (#49): dos cobros iguales seguidos → "¿Cobro repetido?"
     var repFila = {};
     cobrosRepetidos().forEach(function (p) { if (ajFila[p.a.fila] || ajFila[p.b.fila]) return; repFila[p.a.fila] = repFila[p.b.fila] = 1; accion.push({ tipo: 'repetido', mov: p.b, a: p.a }); });
+    var cobFila = {}; sugerenciasCobro().forEach(function (s) { var g = s.ingreso; if (cobFila[g.fila] || ajFila[g.fila] || !g.fecha || new Date(g.fecha).getTime() < lim) return; cobFila[g.fila] = 1; accion.push({ tipo: 'cobro', mov: g, s: s }); });   // v2.27.0
     var ivaFila = {}; preguntasIVA().forEach(function (m) { if (ajFila[m.fila]) return; ivaFila[m.fila] = 1; accion.push({ tipo: 'iva', mov: m }); });
     var tcFila = {}; tcBancoPend().forEach(function (x) { if (ajFila[x.m.fila] || ivaFila[x.m.fila]) return; tcFila[x.m.fila] = 1; accion.push({ tipo: 'tcbanco', mov: x.m, s: x.s }); });   // v2.24.0 (#82)
     var confirmar = D.movimientos.filter(function (m) { return m.fila > 0 && m.fecha && new Date(m.fecha).getTime() >= lim && porConfirmar(m); });
@@ -8314,6 +8596,8 @@ var App = (function () {
         } else if (a.tipo === 'iva') {
           cuerpo = '<div class="rev-q">' + (esCobroDolares(m) ? 'Llegó en dólares' + (/cobro original/i.test(m.nota || '') ? ' (lo pasé a colones)' : '') + '. ' : 'Es un servicio del exterior. ') + '¿El banco le cobra el IVA aparte?</div><div class="chips">' +
             chipRev('🧾 Sí, IVA 13% aparte', 'App.rvIVA(' + f + ',1)', false) + chipRev('No', 'App.rvIVA(' + f + ',0)', false) + '</div><div class="suave chico">Se recuerda para «' + esc(nombreBonito(m.comercio)) + '».</div>';
+        } else if (a.tipo === 'cobro') {   // v2.27.0
+          cuerpo = htmlCobroRev(a, '');
         } else if (a.tipo === 'tcbanco') {   // v2.24.0 (#82)
           cuerpo = '<div class="rev-q">' + esc(a.s.banco || 'El banco') + ' la pasó a <b>' + a.s.meses + ' cuotas cero interés</b>. ¿La paso a tasa cero?</div><div class="chips">' +
             chipRev('💳 Sí, a ' + a.s.meses + ' meses', 'App.formTasaCero(' + f + ',' + a.s.meses + ')', true) + chipRev('No, es una compra normal', 'App.rvTCNo(\'' + q(a.s.aut) + '\')') + '</div>' +
@@ -8937,7 +9221,7 @@ var App = (function () {
     tema: setTema, temaAuto: setTemaAuto, letra: setLetra, alternarTema: alternarTema, privado: setPrivado,
     formRapido: formRapido, rapTecla: rapTecla, rapTipo: rapTipo, rapMoneda: rapMoneda, rapCuenta: rapCuenta, rapFrecuente: rapFrecuente, rapDetalles: rapDetalles, rapGuardar: rapGuardar, rapPegar: rapPegar,
     leerMensajeBanco: leerMensajeBanco, formAcciones: formAcciones, formInicio: formInicio, moverWidget: moverWidget, alternarWidget: alternarWidget, restaurarInicio: restaurarInicio,
-    vistaTC: setVistaTC, agregarSubSAFI: agregarSubSAFI, elegirArchivo: elegirArchivo, guardarComprobante: guardarComprobante, difFondo: difFondo, guardarEstadoFondos: guardarEstadoFondos, formSaldoTarjeta: formSaldoTarjeta, guardarSaldoTarjeta: guardarSaldoTarjeta, cobrar: cobrar, noCobro: noCobro, formDeuda: formDeuda, deudaPagada: deudaPagada, deudaEraMia: deudaEraMia, limpiarCalc: function () { limpiarCalc(); calcVista = 'datos'; window.scrollTo(0, 0); pintar(); toast('Calculadora limpia'); }, claseCalc: claseCalc, alEscribirTasa: alEscribirTasa, buscarAjuste: buscarAjuste, pleg: function (id, abierto) { plegAbierto[id] = abierto; }, grupoAj: function (id, abierto) { grupoAj[id] = abierto; },
+    vistaTC: setVistaTC, agregarSubSAFI: agregarSubSAFI, elegirArchivo: elegirArchivo, guardarComprobante: guardarComprobante, difFondo: difFondo, guardarEstadoFondos: guardarEstadoFondos, formSaldoTarjeta: formSaldoTarjeta, guardarSaldoTarjeta: guardarSaldoTarjeta, cobrar: cobrar, noCobro: noCobro, formDeuda: formDeuda, formPagoDeuda: formPagoDeuda, pdElegir: pdElegir, pdAplicar: pdAplicar, waCobro: waCobro, waCobroTodos: waCobroTodos, copiarCobro: copiarCobro, formAbono: formAbono, formAbonoPersona: formAbonoPersona, abMoneda: abMoneda, guardarAbono: guardarAbono, formDividir: formDividir, dvYo: dvYo, dvModo: dvModo, dvQuien: dvQuien, dvOtro: dvOtro, dvAgregar: dvAgregar, dvMonto: dvMonto, dvMio: dvMio, dvCompletar: dvCompletar, dvGrupo: dvGrupo, dvQuitarGrupo: dvQuitarGrupo, dvGuardarGrupo: dvGuardarGrupo, dvGuardar: dvGuardar, dvDeshacer: dvDeshacer, deudaPagada: deudaPagada, deudaEraMia: deudaEraMia, limpiarCalc: function () { limpiarCalc(); calcVista = 'datos'; window.scrollTo(0, 0); pintar(); toast('Calculadora limpia'); }, claseCalc: claseCalc, alEscribirTasa: alEscribirTasa, buscarAjuste: buscarAjuste, pleg: function (id, abierto) { plegAbierto[id] = abierto; }, grupoAj: function (id, abierto) { grupoAj[id] = abierto; },
     alternarBuscar: alternarBuscar, formFiltros: formFiltros, aplicarFiltros: aplicarFiltros, limpiarFiltros: limpiarFiltros, verComprasDe: verComprasDe, alternarTarjeta: alternarTarjeta, recordatorios: setRecordatorios, pruebaRecordatorio: pruebaRecordatorio,
     formPIN: formPIN, guardarPIN: guardarPIN, tecla: tecla,
     usarHuella: usarHuella, alternarHuella: alternarHuella, activarHuella: activarHuella,

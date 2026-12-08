@@ -1,8 +1,8 @@
 {
- "web": "2.26.0",
- "servidor": "2.26.0",
- "sha256": "47be3d202f40a380b22287655b11648e75c0aaa0931220a61049336ee3bd5270",
- "novedades": "Muchos más íconos para los sobres, con buscador y \"usar otro emoji\"\nCuadrar con el banco: lo que anotés después del cuadre ya cuenta, aunque sea el mismo día\nLas compras en flotante confirmadas ya no salen en el cuadro azul",
+ "web": "2.27.0",
+ "servidor": "2.27.0",
+ "sha256": "38cdec385b4f16a4cbe0e554ed76dceee3176a6a3c0b8aa1b434e5d7836b9693",
+ "novedades": "Muchos más íconos para los sobres, con buscador y \"usar otro emoji\"\nCuadrar con el banco: lo que anotés después del cuadre ya cuenta, aunque sea el mismo día\nLas compras en flotante confirmadas ya no salen en el cuadro azul\nDividir un cargo entre varias personas (partes iguales o montos distintos), con grupos y nombres guardados\nMe deben con abonos, ✓ Cobrado, mensaje de WhatsApp y pagos por SINPE (a mano: 💰 Es pago de una deuda, o sugerido en Para revisar)",
  "manifiesto": {
   "timeZone": "America/Costa_Rica",
   "dependencies": {},
