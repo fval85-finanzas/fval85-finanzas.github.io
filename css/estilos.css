@@ -1180,3 +1180,14 @@ input.con-calc { padding-right: 50px !important; }
 .barra-md { display: block; height: 6px; border-radius: 4px; background: var(--verde-claro); overflow: hidden; margin-top: 5px; }
 .barra-md i { display: block; height: 100%; background: var(--verde); }
 .fila-ab { display: flex; justify-content: space-between; font-size: 14px; padding: 3px 0; }
+
+/* v2.29.0 (#93): cuentas de grupo */
+.cg-card { border: 1.5px solid var(--verde); border-radius: 14px; background: color-mix(in srgb, var(--verde) 8%, var(--tarjeta)); padding: 12px 14px; margin-bottom: 10px; width: 100%; }
+.tag-ab { background: var(--naranja-claro) !important; color: var(--naranja-txt) !important; }
+.tb-cg { width: 100%; border-collapse: collapse; font-size: 13px; white-space: nowrap; }
+.tb-cg th, .tb-cg td { padding: 8px 6px; border-bottom: 1px solid color-mix(in srgb, var(--suave) 20%, transparent); text-align: right; }
+.tb-cg th { color: var(--suave); font-weight: 600; font-size: 11px; }
+.tb-cg th:first-child, .tb-cg td:first-child { text-align: left; white-space: normal; min-width: 110px; }
+.tb-cg tr[onclick] { cursor: pointer; }
+.tb-cg tr.tot td { font-weight: 800; background: var(--verde-claro); }
+.wa-prev { background: color-mix(in srgb, #25D366 12%, var(--tarjeta)); border: 1px solid color-mix(in srgb, #25D366 35%, transparent); border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-top: 8px; line-height: 1.45; }

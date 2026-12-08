@@ -2926,7 +2926,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.28.1';
+var VERSION_APP = '2.29.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -4618,6 +4618,52 @@ var Calc = (function () {
   }
   function abonado(x) { return r2((x.ab || []).reduce(function (s, b) { return s + b.m; }, 0)); }
   function restoDe(x) { return Math.max(0, r2(x.m - abonado(x))); }
+  // ---- v2.29.0 (#93): grupo y «nombre para cobrar» de una división. JSON viejo = arreglo; nuevo con datos = { g, t, p: [...] }
+  function divInfo(m) {
+    if (!m || !m.division) return { g: '', t: '' };
+    try { var j = JSON.parse(m.division); if (j && !Array.isArray(j)) return { g: String(j.g || '').trim(), t: String(j.t || '').trim() }; } catch (e) { /* nada */ }
+    return { g: '', t: '' };
+  }
+  /** Arma el texto de la columna «División» (sin grupo ni nombre queda como antes: un arreglo) */
+  function divJson(partes, info) {
+    var p = (partes || []).map(function (x) { var o = { n: x.n, m: r2(x.m) }; if (x.ab && x.ab.length) o.ab = x.ab; return o; });
+    if (!p.length) return '';
+    info = info || {};
+    return (info.g || info.t) ? JSON.stringify({ g: info.g || undefined, t: info.t || undefined, p: p }) : JSON.stringify(p);
+  }
+  function mesIso(f) { f = new Date(f); return f.getFullYear() + '-' + ('0' + (f.getMonth() + 1)).slice(-2); }
+  /** Nombre para cobrar: el que puso la persona, o el del grupo (vacío = la app usa el nombre corto del comercio) */
+  function nombreCobro(m) { var i = divInfo(m); return i.t || i.g || ''; }
+  /**
+   * Cuentas de grupo por mes (fecha de compra): { clave, g, mes, moneda, movs: [{ mov, fila, fecha, monto, mio, partes: [{ n, m, ab, abonado, falta, idx }] }],
+   * personas: [{ n, total, abonado, falta }], total, mio, falta, abierta }
+   */
+  function cuentasGrupo(d) {
+    var porK = {};
+    (d.movimientos || []).forEach(function (m) {
+      if (m.tipo !== 'Gasto' || !m.fecha || esFamilia(m)) return;
+      var inf = divInfo(m); if (!inf.g) return;
+      var dv = division(m); if (!dv.length) return;
+      var mon = m.moneda === 'USD' ? 'USD' : 'CRC', mes = mesIso(m.fecha), k = inf.g.toLowerCase() + '|' + mes + '|' + mon;
+      var c = porK[k] = porK[k] || { clave: k, g: inf.g, mes: mes, moneda: mon, movs: [], personas: {}, orden: [], total: 0, mio: 0, falta: 0 };
+      var mp = miParte(m), partes = dv.map(function (x, i) { return { n: x.n, m: x.m, ab: x.ab, abonado: abonado(x), falta: restoDe(x), idx: i }; });
+      c.movs.push({ mov: m, fila: m.fila, fecha: m.fecha, monto: m.monto, mio: mp, partes: partes, nombre: inf.t || '' });
+      c.total = r2(c.total + m.monto); c.mio = r2(c.mio + mp);
+      partes.forEach(function (x) {
+        var kp = x.n.toLowerCase(), pp = c.personas[kp];
+        if (!pp) { pp = c.personas[kp] = { n: x.n, total: 0, abonado: 0, falta: 0 }; c.orden.push(kp); }
+        pp.total = r2(pp.total + x.m); pp.abonado = r2(pp.abonado + x.abonado); pp.falta = r2(pp.falta + x.falta);
+        c.falta = r2(c.falta + x.falta);
+      });
+    });
+    return Object.keys(porK).map(function (k) {
+      var c = porK[k];
+      c.movs.sort(function (a, b) { return new Date(a.fecha) - new Date(b.fecha) || a.fila - b.fila; });
+      c.personas = c.orden.map(function (kp) { return c.personas[kp]; }); delete c.orden;
+      c.abierta = c.falta > 0.004;
+      return c;
+    }).sort(function (a, b) { return a.mes < b.mes ? 1 : a.mes > b.mes ? -1 : a.g.localeCompare(b.g); });
+  }
   /** Lo que de verdad es tuyo de un gasto: el monto menos lo que pusieron los demás */
   function miParte(m) {
     if (!m || m.tipo !== 'Gasto') return m ? m.monto : 0;
@@ -4644,8 +4690,9 @@ var Calc = (function () {
         var it = Object.assign({}, base, { nombre: m.para.trim(), total: m.monto, abonado: m.cobro ? m.monto : 0, monto: m.cobro ? 0 : m.monto, idx: -1 });
         (m.cobro ? hechas : pend).push(it); return;
       }
+      var inf = divInfo(m);
       division(m).forEach(function (x, i) {
-        var re = restoDe(x), it = Object.assign({}, base, { nombre: x.n, total: x.m, abonado: abonado(x), monto: re, idx: i, abonos: x.ab });
+        var re = restoDe(x), it = Object.assign({}, base, { nombre: x.n, total: x.m, abonado: abonado(x), monto: re, idx: i, abonos: x.ab, grupo: inf.g, titulo: inf.t || inf.g, cuenta2: inf.g ? inf.g.toLowerCase() + '|' + mesIso(m.fecha) + '|' + (m.moneda === 'USD' ? 'USD' : 'CRC') : '' });
         (re > 0.004 ? pend : hechas).push(it);
       });
     });
@@ -4673,6 +4720,10 @@ var Calc = (function () {
         var una = previas.filter(function (m) { return Math.abs(m.monto - ing.monto) < 0.5; })[0];
         var suma = previas.reduce(function (s, m) { return s + m.monto; }, 0);
         var deudas = una ? [una] : Math.abs(suma - ing.monto) < 0.5 ? previas : null;
+        if (!deudas) {   // v2.29.0 (#93): lo que debe de una cuenta de grupo (todos los viajes del mes)
+          var cg = {}; previas.forEach(function (m) { if (m.cuenta2) (cg[m.cuenta2] = cg[m.cuenta2] || []).push(m); });
+          Object.keys(cg).forEach(function (kc) { if (!deudas && Math.abs(cg[kc].reduce(function (s2, m) { return s2 + m.monto; }, 0) - ing.monto) < 0.5) deudas = cg[kc]; });
+        }
         var porNombre = k.length >= 3 && txt.indexOf(k) >= 0, abono = false;
         if (!deudas && porNombre) { deudas = previas; abono = true; }   // v2.27.0: pagó una parte (o más): se aplica como abono, de la más vieja a la más nueva
         if (deudas) sugerencias.push({ ingreso: ing, persona: p.nombre, deudas: deudas, porNombre: porNombre, abono: abono });
@@ -4685,10 +4736,11 @@ var Calc = (function () {
    * Cómo se aplica un pago (ingreso) a lo que debe una persona: de la deuda más vieja a la más nueva, en la misma moneda.
    * Los «para otra persona» viejos solo se cierran completos. Devuelve { pasos: [{ it, monto, completa }], aplicado, sobra, saltadas }
    */
-  function planPago(d, ing, persona) {
+  function planPago(d, ing, persona, solo) {
     var md = meDeben(d), k = String(persona || '').trim().toLowerCase(), p = md.personas.filter(function (x) { return x.nombre.toLowerCase() === k; })[0];
+    var dentro = function (it) { if (!solo) return true; return solo.some(function (z) { return z.fila === it.fila && z.idx === it.idx; }); };   // v2.29.0: solo esas deudas (una cuenta de grupo)
     var plan = { pasos: [], aplicado: 0, sobra: 0, saltadas: [], debe: 0 }; if (!p) { plan.sobra = ing.monto; return plan; }
-    var items = p.movs.filter(function (it) { return it.moneda === ing.moneda; }).sort(function (a, b) { return new Date(a.fecha) - new Date(b.fecha); }), left = r2(ing.monto);
+    var items = p.movs.filter(function (it) { return it.moneda === ing.moneda && dentro(it); }).sort(function (a, b) { return new Date(a.fecha) - new Date(b.fecha); }), left = r2(ing.monto);
     items.forEach(function (it) { plan.debe = r2(plan.debe + it.monto); });
     items.forEach(function (it) {
       if (left <= 0.004) return;
@@ -5365,7 +5417,7 @@ var Calc = (function () {
     sobres: sobres, dinero: dinero, leerNumero: leerNumero, pct: pct, NO_GASTO: NO_GASTO,
     amortizar: amortizar, cuotaNivelada: cuotaNivelada, planTasaCero: planTasaCero, abonosEnMes: abonosEnMes, tipoAbono: tipoAbono, cuentaTasaCero: cuentaTasaCero,
     esTarjeta: esTarjeta, sentidoSobre: sentidoSobre, analizarSobres: analizarSobres, saldosSobres: saldosSobres, reparto: reparto,
-    fotoCuadre: fotoCuadre, fotoTarjeta: fotoTarjeta, usarPrefs: usarPrefs, fondos: fondos, sugerirSubcuenta: sugerirSubcuenta, deudaTarjeta: deudaTarjeta, meDeben: meDeben, division: division, miParte: miParte, partesIguales: partesIguales, deudasDe: deudasDe, planPago: planPago, abonadoDe: abonado, restoDe: restoDe, esCobro: esCobro, esSobreReal: esSobreReal, esCuentaReal: esCuentaReal, TIPO_SACAR: TIPO_SACAR, TIPO_METER: TIPO_METER, esSacarMeter: esSacarMeter, esCompraTarjeta: esCompraTarjeta, sobresAl: sobresAl, esAhorro: esAhorro, origenes: origenes, efectoCuenta: efectoCuenta, quedaEnCuenta: quedaEnCuenta, SERVICIOS_BASE: SERVICIOS_BASE, serviciosConfig: serviciosConfig, cicloServicio: cicloServicio, serviciosEstado: serviciosEstado, serviciosMarcar: serviciosMarcar, movsCuenta: movsCuenta, efectosCuentas: efectosCuentas, normNom: normNom, leerDesde: leerDesde, entraTransferencia: entraTransferencia, saldoCuenta: saldoCuenta, historialSobre: historialSobre, saldosMensualesSobre: saldosMensualesSobre, leerBusqueda: leerBusqueda, coincide: coincide, rangoPeriodo: rangoPeriodo, ultimoCorte: ultimoCorte, presupuesto: presupuesto, periodoPresupuesto: periodoPresupuesto, cortesPrefs: cortesPrefs, esDeCorte: esDeCorte, corteDe: corteDe, periodoCorte: periodoCorte, presupuestoCorte: presupuestoCorte, historialCorte: historialCorte, categoriaPresupuesto: categoriaPresupuesto, promediosPresupuesto: promediosPresupuesto, librePresupuesto: librePresupuesto, cuotasAlCorte: cuotasAlCorte, saldoTasaCeroTarjeta: saldoTasaCeroTarjeta, pagosProximos: pagosProximos, porPagarTarjeta: porPagarTarjeta, flotantePrefs: flotantePrefs, claveFlot: claveFlot, diasFlotante: diasFlotante, corteCompra: corteCompra, flotantesTarjeta: flotantesTarjeta, finCorteDe: finCorteDe, corteSiguiente: corteSiguiente, isoDia: isoDia, FLOT_DEF: FLOT_DEF, tarjetaDesconocida: tarjetaDesconocida, fechasSalario: fechasSalario, esSalario: esSalario, viaje: viaje, enViaje: enViaje, categoriaViaje: categoriaViaje, marcaViaje: marcaViaje, esEfectivo: esEfectivo, esFamilia: esFamilia, efectivoPropioViaje: efectivoPropioViaje, familia4: familia4, personaFamilia: personaFamilia, familiaPrefs: familiaPrefs, SIN_FAMILIA: SIN_FAMILIA, CATS_VIAJE: CATS_VIAJE, aMoneda: aMoneda
+    fotoCuadre: fotoCuadre, fotoTarjeta: fotoTarjeta, usarPrefs: usarPrefs, fondos: fondos, sugerirSubcuenta: sugerirSubcuenta, deudaTarjeta: deudaTarjeta, meDeben: meDeben, division: division, miParte: miParte, partesIguales: partesIguales, deudasDe: deudasDe, divInfo: divInfo, divJson: divJson, nombreCobro: nombreCobro, cuentasGrupo: cuentasGrupo, mesIso: mesIso, planPago: planPago, abonadoDe: abonado, restoDe: restoDe, esCobro: esCobro, esSobreReal: esSobreReal, esCuentaReal: esCuentaReal, TIPO_SACAR: TIPO_SACAR, TIPO_METER: TIPO_METER, esSacarMeter: esSacarMeter, esCompraTarjeta: esCompraTarjeta, sobresAl: sobresAl, esAhorro: esAhorro, origenes: origenes, efectoCuenta: efectoCuenta, quedaEnCuenta: quedaEnCuenta, SERVICIOS_BASE: SERVICIOS_BASE, serviciosConfig: serviciosConfig, cicloServicio: cicloServicio, serviciosEstado: serviciosEstado, serviciosMarcar: serviciosMarcar, movsCuenta: movsCuenta, efectosCuentas: efectosCuentas, normNom: normNom, leerDesde: leerDesde, entraTransferencia: entraTransferencia, saldoCuenta: saldoCuenta, historialSobre: historialSobre, saldosMensualesSobre: saldosMensualesSobre, leerBusqueda: leerBusqueda, coincide: coincide, rangoPeriodo: rangoPeriodo, ultimoCorte: ultimoCorte, presupuesto: presupuesto, periodoPresupuesto: periodoPresupuesto, cortesPrefs: cortesPrefs, esDeCorte: esDeCorte, corteDe: corteDe, periodoCorte: periodoCorte, presupuestoCorte: presupuestoCorte, historialCorte: historialCorte, categoriaPresupuesto: categoriaPresupuesto, promediosPresupuesto: promediosPresupuesto, librePresupuesto: librePresupuesto, cuotasAlCorte: cuotasAlCorte, saldoTasaCeroTarjeta: saldoTasaCeroTarjeta, pagosProximos: pagosProximos, porPagarTarjeta: porPagarTarjeta, flotantePrefs: flotantePrefs, claveFlot: claveFlot, diasFlotante: diasFlotante, corteCompra: corteCompra, flotantesTarjeta: flotantesTarjeta, finCorteDe: finCorteDe, corteSiguiente: corteSiguiente, isoDia: isoDia, FLOT_DEF: FLOT_DEF, tarjetaDesconocida: tarjetaDesconocida, fechasSalario: fechasSalario, esSalario: esSalario, viaje: viaje, enViaje: enViaje, categoriaViaje: categoriaViaje, marcaViaje: marcaViaje, esEfectivo: esEfectivo, esFamilia: esFamilia, efectivoPropioViaje: efectivoPropioViaje, familia4: familia4, personaFamilia: personaFamilia, familiaPrefs: familiaPrefs, SIN_FAMILIA: SIN_FAMILIA, CATS_VIAJE: CATS_VIAJE, aMoneda: aMoneda
   };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;

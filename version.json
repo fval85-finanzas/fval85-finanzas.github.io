@@ -1,8 +1,8 @@
 {
- "web": "2.28.1",
- "servidor": "2.28.1",
- "sha256": "1d23a61a501a058ea3464700e700750f9ea0d4ec0773cfe2494d7945a72bf2f1",
- "novedades": "Muchos más íconos para los sobres, con buscador y \"usar otro emoji\"\nCuadrar con el banco: lo que anotés después del cuadre ya cuenta, aunque sea el mismo día\nLas compras en flotante confirmadas ya no salen en el cuadro azul\nDividir un cargo entre varias personas (partes iguales o montos distintos), con grupos y nombres guardados\nMe deben con abonos, ✓ Cobrado, mensaje de WhatsApp y pagos por SINPE (a mano: 💰 Es pago de una deuda, o sugerido en Para revisar)\nTarjetas: al actualizar el saldo, lo que anotés o llegue después (aunque sea el mismo día) ya suma a la deuda\nTarjetas: arreglo de la 2.28.0, el pago hecho el mismo día después de actualizar el saldo ya baja la deuda",
+ "web": "2.29.0",
+ "servidor": "2.29.0",
+ "sha256": "4a6d1db792ed3ab33b8881e1ca1a2bb3b21df60045786662f25ee28a0c4e968d",
+ "novedades": "Muchos más íconos para los sobres, con buscador y \"usar otro emoji\"\nCuadrar con el banco: lo que anotés después del cuadre ya cuenta, aunque sea el mismo día\nLas compras en flotante confirmadas ya no salen en el cuadro azul\nDividir un cargo entre varias personas (partes iguales o montos distintos), con grupos y nombres guardados\nMe deben con abonos, ✓ Cobrado, mensaje de WhatsApp y pagos por SINPE (a mano: 💰 Es pago de una deuda, o sugerido en Para revisar)\nTarjetas: al actualizar el saldo, lo que anotés o llegue después (aunque sea el mismo día) ya suma a la deuda\nTarjetas: arreglo de la 2.28.0, el pago hecho el mismo día después de actualizar el saldo ya baja la deuda\nMe deben: cuentas de grupo por mes (varios Uber con las mismas personas), desglose, cobro con detalle y 📷 imagen para compartir\nDividir varios gastos de una vez (Movimientos → mantener presionado → ➗ Dividir con un grupo) y «Nombre para cobrar»",
  "manifiesto": {
   "timeZone": "America/Costa_Rica",
   "dependencies": {},
