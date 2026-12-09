@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.30.0';
+  var VERSION_WEB = '2.31.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -408,7 +408,8 @@ var App = (function () {
     if (cb) cb();
     if (cola.length) enviarCola();
     if (/compartido=1/.test(location.search)) setTimeout(revisarCompartido, 300);
-    intentarRepartoSalario(); finPlanPendiente(); migrarEspejo(); autoIVA(); autoCuotasTC(); autoPlanEsp(); autoSacado(); avisosPresupuesto();
+    revMigrar(); revEnviar();   // v2.31.0 (#95)
+    intentarRepartoSalario(); finPlanPendiente(); migrarEspejo(); autoIVA(); autoCuotasTC(); autoPlanEsp(); autoSacado(); autoMetido(); avisosPresupuesto();
     var irA = (location.search.match(/[?&]ir=([a-z]+)/) || [])[1];   // v2.5: al tocar un aviso
     if (irA && !cargar.irHecho) { cargar.irHecho = true; history.replaceState(null, '', location.pathname); ir(irA); }
     if (!cargar.verRevisada) { cargar.verRevisada = true; revisarVersion(); cfgSW(); }
@@ -1961,8 +1962,7 @@ var App = (function () {
   function alternarTarjeta(f) { tarjetaAbierta = tarjetaAbierta === f ? -1 : f; pintar(); }
   // ------------------------------------------------------------ ME DEBEN (v2.2 · v2.27.0: dividir, abonos, WhatsApp, pagos por SINPE)
   function sugerenciasCobro() {
-    var no = leerJSONSeguro('mf-md-no') || [];
-    return C.meDeben(D).sugerencias.filter(function (s) { return no.indexOf(s.ingreso.fila + '|' + s.persona) < 0; });
+    return C.meDeben(D).sugerencias.filter(function (s) { return !revTiene('md', hk(claveMov(s.ingreso) + '|' + s.persona)); });
   }
   function textoDeudas(s) { var g = s.deudas[0] && s.deudas[0].grupo, mismo = g && s.deudas.every(function (x) { return x.cuenta2 === s.deudas[0].cuenta2; }); return s.deudas.length === 1 ? '«' + esc(tituloDeuda(s.deudas[0])) + '»' : mismo ? 'la cuenta ' + esc(g) + ' · ' + mesCorto(C.mesIso(s.deudas[0].fecha)) : s.deudas.length + ' compras'; }
   function fechaDia(dt) { dt = dt ? new Date(dt) : new Date(); if (isNaN(dt)) dt = new Date(); return C.isoDia(dt); }
@@ -1997,7 +1997,7 @@ var App = (function () {
     hecho(msgPlan(persona, plan, ing.moneda) + ' Ese ingreso no cuenta como tuyo.' + (plan.sobra > 0.004 ? ' Sobraron ' + txt(plan.sobra, ing.moneda) + ' sin aplicar.' : ''));
     if (desdeAsignar) setTimeout(function () { formAsignar(ingFila); toast('Ahora asigná esa plata a un sobre (por ejemplo, el de pagar tarjetas).', 4500); }, 400);
   }
-  function noCobro(ingFila, persona) { var no = leerJSONSeguro('mf-md-no') || []; no.push(ingFila + '|' + persona); guardar('mf-md-no', JSON.stringify(no)); if ($('velo').classList.contains('abierto')) formAsignar(ingFila); pintar(); }
+  function noCobro(ingFila, persona) { var ing = movPorFila(ingFila); if (ing) revMarcar('md', [hk(claveMov(ing) + '|' + persona)]); if ($('velo').classList.contains('abierto')) formAsignar(ingFila); pintar(); }
   // ---- Para revisar: «¿Es el pago de…?»
   function htmlCobroRev(a, cab) {
     var s = a.s, ing = a.mov, otras = sugerenciasCobro().filter(function (x) { return x.ingreso.fila === ing.fila && x.persona !== s.persona; });
@@ -3709,7 +3709,7 @@ var App = (function () {
     }).sort(function (a, b) { return new Date(b.fecha) - new Date(a.fecha); });
   }
   function sugerenciaAntes(v, r) {
-    if (r.estado === 'Terminado' || guardado('mf-vj-sug-' + v.id, '') === 'no') return '';
+    if (r.estado === 'Terminado' || revTiene('vjsug', String(v.id))) return '';
     var c = candidatosAntes(v); if (!c.length) return '';
     return '<div class="caja borde-acento" style="gap:6px"><div style="font-size:14px">🔎 Encontré ' + c.length + ' compra' + (c.length === 1 ? '' : 's') + ' de antes que parece' + (c.length === 1 ? '' : 'n') + ' del viaje: ' +
       c.slice(0, 3).map(function (m) { return '<b>' + esc(nombreBonito(m.comercio)) + ' ' + txt(m.monto, m.moneda) + '</b>'; }).join(', ') + (c.length > 3 ? '…' : '') + '. ¿La' + (c.length === 1 ? '' : 's') + ' sumo?</div>' +
@@ -3720,12 +3720,12 @@ var App = (function () {
     c.forEach(function (m) { encolar('marcarMovimiento', [m.fila, 'Viaje', '+' + C.categoriaViaje(m) + '@' + v.id, { monto: m.monto }], 'Del viaje: ' + (m.comercio || 'compra')); });
     pintar(); toast('✈ ' + c.length + ' compra' + (c.length === 1 ? '' : 's') + ' sumada' + (c.length === 1 ? '' : 's') + ' al viaje', 2500);
   }
-  function vjNoSugerir(fila) { var v = viajePorFila(fila); guardar('mf-vj-sug-' + v.id, 'no'); pintar(); }
+  function vjNoSugerir(fila) { var v = viajePorFila(fila); if (v) revMarcar('vjsug', [String(v.id)]); pintar(); }
   /** Compra anotada a mano y después llegó la misma por correo → avisar para no duplicar */
   function repetidasViaje(v, r) {
     var manuales = r.compras.filter(function (c) { return c.mov.origen === 'Manual' && c.cuenta !== 'Efectivo' && /@/.test(c.mov.viaje || ''); }), out = '';
     manuales.forEach(function (c) {
-      var m = c.mov, k = 'mf-vj-dup-' + m.fila; if (guardado(k, '') === 'no') return;
+      var m = c.mov; if (revTiene('vjdup', kMov(m))) return;
       var otra = D.movimientos.filter(function (x) { return x !== m && x.fila > 0 && x.origen !== 'Manual' && x.cuenta === m.cuenta && x.moneda === m.moneda && Math.abs(x.monto - m.monto) < 0.01 && Math.abs(new Date(x.fecha) - new Date(m.fecha)) < 36 * 3600000; })[0];
       if (!otra) return;
       out += '<div class="caja borde-acento" style="gap:6px"><div style="font-size:14px">¿Es la misma compra? Anotaste a mano <b>' + esc(nombreBonito(m.comercio)) + ' ' + txt(m.monto, m.moneda) + '</b> y llegó por correo <b>' + esc(nombreBonito(otra.comercio)) + '</b> (' + fechaCorta(otra.fecha).replace(/ \d{4}$/, '') + ').</div>' +
@@ -3738,7 +3738,7 @@ var App = (function () {
     var mk = C.marcaViaje(m);
     borrarMovSilencioso(m, 'Listo: quedó solo la del correo', function () { if (o && mk.id) encolar('marcarMovimiento', [o.fila, 'Viaje', '+' + (mk.cat || C.categoriaViaje(o)) + '@' + mk.id, { monto: o.monto }], 'Del viaje: ' + (o.comercio || 'compra')); });
   }
-  function vjDupNo(f) { guardar('mf-vj-dup-' + f, 'no'); pintar(); }
+  function vjDupNo(f) { var m = movPorFila(f); if (m) revMarcar('vjdup', [kMov(m)]); pintar(); }
   /** ＋ Anotar compra a mano (o gasto en efectivo) dentro del viaje */
   var CM2 = null;
   function formCompraManual(fila, fuente) {
@@ -5037,7 +5037,7 @@ var App = (function () {
   }
   function cobrosRepetidos() {
     if (!D) return [];
-    var lim = hoy.getTime() - DIAS_REV * 86400000, no = leerJSONSeguro('mf-rep-no') || [], out = [], usados = {};
+    var lim = hoy.getTime() - DIAS_REV * 86400000, out = [], usados = {};
     var c = D.movimientos.filter(function (m) { return m.fila > 0 && m.fecha && new Date(m.fecha).getTime() >= lim && (m.tipo === 'Gasto' || m.tipo === 'Compra tasa cero') && m.origen !== 'Manual' && m.cuenta && !/^IVA-/.test(m.autorizacion || ''); })
       .sort(function (a, b) { return new Date(a.fecha) - new Date(b.fecha); });
     for (var i = 0; i < c.length; i++) {
@@ -5047,7 +5047,7 @@ var App = (function () {
         if (new Date(b.fecha) - new Date(a.fecha) > REP_HORAS * 3600000) break;
         if (usados[b.fila] || b.cuenta !== a.cuenta || b.moneda !== a.moneda || Math.abs(b.monto - a.monto) > 0.004) continue;
         if (a.autorizacion && b.autorizacion && a.autorizacion === b.autorizacion) continue;
-        if (!comercioParecido(a.comercio, b.comercio) || no.indexOf(a.fila + '-' + b.fila) >= 0) continue;
+        if (!comercioParecido(a.comercio, b.comercio) || revTiene('rep', hk(claveMov(a) + '~' + claveMov(b)))) continue;
         usados[a.fila] = usados[b.fila] = 1; out.push({ a: a, b: b }); break;
       }
     }
@@ -5063,14 +5063,14 @@ var App = (function () {
       '<div class="rep-par">' + caja1(a, '1er cobro', true) + caja1(b, '2do cobro') + '</div><div class="rep-bot">' + botones + '</div><div class="suave chico">Antes de tocar, mirá la app del banco: si ves un solo cargo, borrá el 1ro.</div></div>';
   }
   function repBorrar(fa) { var m = movPorFila(fa); if (!m) return; borrarMovSilencioso(m, '🗑 Listo: quedó un solo cobro'); }
-  function repNo(fa, fb) { var no = leerJSONSeguro('mf-rep-no') || []; no.push(fa + '-' + fb); guardar('mf-rep-no', JSON.stringify(no.slice(-200))); pintar(); toast('Listo: son dos compras distintas'); }
+  function repNo(fa, fb) { var A = movPorFila(fa), B = movPorFila(fb); if (A && B) revMarcar('rep', [hk(claveMov(A) + '~' + claveMov(B))]); pintar(); toast('Listo: son dos compras distintas'); }
   // compras que llegan a una tarjeta desactivada → "¿Activarla?"
   function tarjetaInactiva(m) { var c = m && m.cuenta ? cuentaPorNombre(m.cuenta) : null; return !!(c && !c.activa && c.tipo === 'Tarjeta de crédito'); }
   function rvInactiva(fila, activar) {
     var m = movPorFila(fila); if (!m) return;
     var c = cuentaPorNombre(m.cuenta);
     if (activar && c) return ctaActiva(c.fila, true);
-    var no = leerJSONSeguro('mf-inact-no') || []; no.push(fila); guardar('mf-inact-no', JSON.stringify(no.slice(-200)));
+    revMarcar('inact', [kMov(m)]);
     pintar(); toast('Anotada en ' + m.cuenta + ' (sigue desactivada)');
   }
   // ---- v2.9.0 · tarjetas que no son mías
@@ -6397,6 +6397,16 @@ var App = (function () {
     if (!D || !D.marca || cola.length) return '';
     return Date.now() - Number(guardado('mf-cache-t', '0')) < MAX_EDAD_DATOS ? D.marca : '';
   }
+  /** v2.31.0 (#95): versión de los ajustes que tiene este aparato (si en Google es otra, abrirApp los manda) */
+  function ajVerLocal() { var a = ajYa(); return a && a.ver ? String(a.ver) : ''; }
+  function ponerAjustes(aj) {
+    if (!aj) return;
+    AJ = aj; pinActivo = AJ.pinActivo;
+    if (D) D.ajustes = AJ;
+    cola.forEach(function (it) { if (it.accion === 'guardarPreferencias' || it.accion === 'guardarServicios') { try { APLICAR[it.accion](it.args, it); } catch (e) { /* nada */ } } });   // lo que todavía no llegó a Google
+    guardar('mf-aj', JSON.stringify(AJ)); if (D) guardarCache(JSON.stringify(D));
+    sbMemo = null;
+  }
   function esNueva(m) { return !!(m && m.fila && NUEVAS[m.fila] && Date.now() < nuevasHasta); }
   /** Compara los datos de antes con los que llegaron: lo que entró por correo (o recurrente) se marca NUEVA. */
   var nuevasSinc = [];
@@ -6450,12 +6460,13 @@ var App = (function () {
       else pildora('ok', '✓ Al día · hace un momento', 2000);
     }
     function traerDatos(marca, despues) {
-      return llamar('abrirApp', [marca]).then(function (r) {
+      return llamar('abrirApp', [marca, ajVerLocal()]).then(function (r) {
         pinActivo = r.acceso.pinActivo; guardar('mf-pinactivo', pinActivo ? 'si' : 'no');
         if (r.acceso.pinLargo) recordarLargo(r.acceso.pinLargo);
         if (r.bloqueado) { termino = true; sincAbierta = false; document.body.classList.remove('datos-viejos'); pildora(null); if (!$('bloqueo').classList.contains('ver')) bloquear(); return 'bloqueado'; }
         if (r.ultimaRevision) { AJ.ultimaRevision = r.ultimaRevision; guardar('mf-aj', JSON.stringify(AJ)); }
         if (r.sinCambios) {
+          if (r.ajustes) ponerAjustes(r.ajustes);   // v2.31.0 (#95): otro aparato cambió ajustes o lo revisado
           if (D) { D.hoy = r.hoy; hoy = new Date(r.hoy); guardarCache(JSON.stringify(D)); guardar('mf-cache-t', String(Date.now())); }
           $('cargando').style.display = 'none';
           if (escribiendo()) pintarPendiente = true; else pintar();
@@ -6601,9 +6612,9 @@ var App = (function () {
     if ($('velo') && $('velo').classList.contains('abierto')) return;   // con una ventana abierta, después
     if (Date.now() - ultimoRefresco < 60000) return;
     ultimoRefresco = Date.now();
-    llamar('abrirApp', [marcaLocal()]).then(function (r) {
+    llamar('abrirApp', [marcaLocal(), ajVerLocal()]).then(function (r) {
       if (!r || r.bloqueado || cola.length) return;
-      if (r.sinCambios) { guardar('mf-cache-t', String(Date.now())); return; }
+      if (r.sinCambios) { guardar('mf-cache-t', String(Date.now())); if (r.ajustes) { ponerAjustes(r.ajustes); if (escribiendo()) pintarPendiente = true; else pintar(); } return; }
       if (r.datos) aplicarDatos(r.datos);
     }, function () { });
   }
@@ -6698,7 +6709,7 @@ var App = (function () {
   }
 
   // ==================================================================== v2.5
-  var SERVIDOR_MIN = '2.27.0';
+  var SERVIDOR_MIN = '2.31.0';
   function cmpVer(a, b) { var x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (var i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; }
   function PREFS() { return (AJ && AJ.prefs) || (D && D.ajustes && D.ajustes.prefs) || leerJSONSeguro('mf-prefs') || {}; }
   C.usarPrefs(PREFS);   // v2.28.1 (#92): la deuda de las tarjetas lee la foto del día de aquí
@@ -8071,7 +8082,7 @@ var App = (function () {
     if (!D || sinServidorSobres()) return [];
     var planes = PREFS().planes || [], out = [];
     SB().pendientes.forEach(function (p) {
-      var m = p.mov; if (m.tipo !== 'Pago de tarjeta' || m.fila < 0 || guardado('mf-plan-no-' + m.fila, '')) return;
+      var m = p.mov; if (m.tipo !== 'Pago de tarjeta' || m.fila < 0 || revTiene('plan', kMov(m))) return;
       var pl = planes.filter(function (x) { return x.cuenta === m.cuenta && Math.abs(x.total - m.monto) < 1 && new Date(m.fecha) >= new Date(new Date(x.creado).getTime() - 86400000); })[0];
       if (pl) out.push({ plan: pl, mov: m });
     });
@@ -8092,7 +8103,7 @@ var App = (function () {
     if (pantalla !== 'inicio') cerrar();
     pintar(); toast('✅ Pago repartido según tu plan', 4000);
   }
-  function noPlan(fila) { guardar('mf-plan-no-' + fila, '1'); pintar(); }
+  function noPlan(fila) { var m = movPorFila(fila); if (m) revMarcar('plan', [kMov(m)]); pintar(); }
 
   // ==================================================================== v2.5.3: SELECCIONAR EN MOVIMIENTOS (sumar como en Excel)
   var selMov = null;
@@ -8709,37 +8720,113 @@ var App = (function () {
   }
 
   // ==================================================================== v2.6.0 · PARA REVISAR + TODO AL DÍA
-  function claveMov(m) { return m.autorizacion ? 'a:' + m.autorizacion : 'f:' + m.fila + '|' + m.monto + '|' + String(m.fecha || '').slice(0, 10); }
-  var DIAS_REV = 30;
-  function vistos() {
-    var v = leerJSONSeguro('mf-vistos');
-    if (!v && D) {   // la primera vez: lo de más de 2 días se da por visto (no se llena de cosas viejas)
-      v = {}; var lim = hoy.getTime() - 2 * 86400000;
-      D.movimientos.forEach(function (m) { if (m.fecha && new Date(m.fecha).getTime() < lim) v[claveMov(m)] = 1; });
-      guardar('mf-vistos', JSON.stringify(v));
+  // ==================================================================== v2.31.0 (#95) LO REVISADO, IGUAL EN TODOS LOS APARATOS
+  // Antes se guardaba solo en este teléfono (mf-vistos, mf-rep-no…): en la compu volvían a salir cosas ya resueltas.
+  // Ahora va a Google (marcarRevision) y cada aparato lo trae con los ajustes. Nunca se quita nada: lo que un aparato
+  // resolvió queda resuelto en todos. Las claves no usan el número de fila (cambia al borrar filas).
+  function claveMovViejo(m) { return m.autorizacion ? 'a:' + m.autorizacion : 'f:' + m.fila + '|' + m.monto + '|' + String(m.fecha || '').slice(0, 10); }
+  function claveMov(m) {
+    var a = String(m.autorizacion || '').trim();
+    return a ? 'a:' + a.replace(/^0+(?=\w)/, '') : 'f:' + String(m.fecha || '').slice(0, 16) + '|' + (Math.round((Number(m.monto) || 0) * 100) / 100) + '|' + (m.tipo || '');
+  }
+  /** Clave corta (8 letras) para no llenar las propiedades del servidor */
+  function hk(s) {
+    s = String(s); var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (var i = 0; i < s.length; i++) { var ch = s.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36).slice(-8);
+  }
+  function kMov(m) { return hk(claveMov(m)); }
+  var revPend = leerJSONSeguro('mf-rev-pend') || {}, revEnviando = false, revTimer = null, revFallos = 0;
+  function revServidor() { var a = ajYa(); return a && a.revision && a.revision.g ? a.revision.g : null; }
+  function revTiene(g, k) { var sv = revServidor(); return !!((sv && sv[g] && sv[g][k] !== undefined) || (revPend[g] && revPend[g][k])); }
+  function revMarcar(g, claves) {
+    var n = 0; revPend[g] = revPend[g] || {};
+    (claves || []).forEach(function (k) { if (k && !revTiene(g, k)) { revPend[g][k] = 1; n++; } });
+    if (!n) return;
+    guardar('mf-rev-pend', JSON.stringify(revPend));
+    clearTimeout(revTimer); revTimer = setTimeout(revEnviar, 1200);
+  }
+  function revHayPend() { return Object.keys(revPend).some(function (g) { return Object.keys(revPend[g] || {}).length; }); }
+  function revEnviar() {
+    if (revEnviando || !revHayPend() || !conexion().url || navigator.onLine === false) return;
+    var a = ajYa(); if (a && a.version && cmpVer(a.version, '2.31.0') < 0) return;   // servidor viejo: se queda en el teléfono hasta actualizarlo
+    var lote = {}; Object.keys(revPend).forEach(function (g) { var l = Object.keys(revPend[g] || {}); if (l.length) lote[g] = l; });
+    revEnviando = true;
+    llamarDirecto('marcarRevision', [lote]).then(function (r) {
+      revEnviando = false; revFallos = 0;
+      var aj = ajYa();
+      if (aj && r && r.revision) { aj.revision = r.revision; if (D && D.ajustes && D.ajustes !== aj) D.ajustes.revision = r.revision; guardar('mf-aj', JSON.stringify(aj)); }
+      Object.keys(lote).forEach(function (g) { lote[g].forEach(function (k) { if (revPend[g]) delete revPend[g][k]; }); if (revPend[g] && !Object.keys(revPend[g]).length) delete revPend[g]; });
+      guardar('mf-rev-pend', JSON.stringify(revPend));
+      if (revHayPend()) { clearTimeout(revTimer); revTimer = setTimeout(revEnviar, 1500); }
+    }, function (e) {
+      revEnviando = false; revFallos++;
+      if (/Acción desconocida/.test(e && e.message || '')) return;   // servidor viejo
+      clearTimeout(revTimer); revTimer = setTimeout(revEnviar, Math.min(600000, 20000 * Math.pow(2, revFallos - 1)));
+    });
+  }
+  window.addEventListener('online', function () { revEnviar(); });
+  setInterval(revEnviar, 45000);
+  /** Una sola vez por aparato: lo que este teléfono ya había resuelto (guardado solo aquí) se manda a Google */
+  function revMigrar() {
+    if (!D || guardado('mf-rev-mig', '') === '1') return;
+    var a = ajYa() || {};   // con servidor viejo igual se pasa a «por enviar» (sale cuando el servidor sea 2.31.0)
+    var porFila = {}; D.movimientos.forEach(function (m) { if (m.fila > 0) porFila[m.fila] = m; });
+    var viejos = leerJSONSeguro('mf-vistos'), v = [];
+    if (viejos) D.movimientos.forEach(function (m) { if (viejos[claveMovViejo(m)]) v.push(kMov(m)); });
+    else if (!(a.revision && Object.keys((a.revision.g || {}).v || {}).length)) {   // aparato y servidor nuevos: lo de más de 2 días se da por visto
+      var lim0 = hoy.getTime() - 2 * 86400000;
+      D.movimientos.forEach(function (m) { if (m.fecha && new Date(m.fecha).getTime() < lim0) v.push(kMov(m)); });
     }
-    return v || {};
+    revMarcar('v', v);
+    revMarcar('rep', (leerJSONSeguro('mf-rep-no') || []).map(function (x) { var p = String(x).split('-'), A = porFila[p[0]], B = porFila[p[1]]; return A && B ? hk(claveMov(A) + '~' + claveMov(B)) : ''; }));
+    revMarcar('inact', (leerJSONSeguro('mf-inact-no') || []).map(function (f) { return porFila[f] ? kMov(porFila[f]) : ''; }));
+    revMarcar('md', (leerJSONSeguro('mf-md-no') || []).map(function (x) { var i = String(x).indexOf('|'), m = porFila[String(x).slice(0, i)]; return m ? hk(claveMov(m) + '|' + String(x).slice(i + 1)) : ''; }));
+    revMarcar('iva', leerJSONSeguro('mf-iva-hechos') || []);
+    revMarcar('tc', leerJSONSeguro('mf-tc-hechos') || []);
+    var dup = [], sug = [], plan = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i) || '', mm;
+        if ((mm = k.match(/^mf-vj-dup-(\d+)$/)) && porFila[mm[1]]) dup.push(kMov(porFila[mm[1]]));
+        else if ((mm = k.match(/^mf-vj-sug-(.+)$/))) sug.push(mm[1]);
+        else if ((mm = k.match(/^mf-plan-no-(\d+)$/)) && porFila[mm[1]]) plan.push(kMov(porFila[mm[1]]));
+      }
+    } catch (e) { /* nada */ }
+    revMarcar('vjdup', dup); revMarcar('vjsug', sug); revMarcar('plan', plan);
+    guardar('mf-rev-mig', '1'); legadoV = null;
+    revEnviar();
   }
-  function marcarVistos(lista) {
-    var v = vistos(), lim = hoy.getTime() - (DIAS_REV + 5) * 86400000, vivos = {};
-    lista.forEach(function (m) { v[claveMov(m)] = 1; });
-    D.movimientos.forEach(function (m) { var k = claveMov(m); if (v[k] && m.fecha && new Date(m.fecha).getTime() >= lim) vivos[k] = 1; });
-    guardar('mf-vistos', JSON.stringify(vivos));
+  var DIAS_REV = 30;
+  var legadoV;   // hasta que corra revMigrar, lo visto de antes (solo de este aparato) también cuenta
+  function visto(m) {
+    if (revTiene('v', kMov(m))) return true;
+    if (legadoV === undefined) {
+      legadoV = guardado('mf-rev-mig', '') === '1' ? null : leerJSONSeguro('mf-vistos');
+      if (!legadoV && guardado('mf-rev-mig', '') !== '1' && !revServidor() && D) {   // todavía sin nada de Google: lo de más de 2 días se da por visto (como antes)
+        legadoV = {}; var lim0 = hoy.getTime() - 2 * 86400000;
+        D.movimientos.forEach(function (x) { if (x.fecha && new Date(x.fecha).getTime() < lim0) legadoV[claveMovViejo(x)] = 1; });
+      }
+    }
+    return !!(legadoV && legadoV[claveMovViejo(m)]);
   }
+  function marcarVistos(lista) { revMarcar('v', (lista || []).filter(Boolean).map(kMov)); }
   function revisarData() {
     var vacio = { accion: [], listos: [], nuevos: [], confirmar: [], flot: [] };
     if (!D) return vacio;
-    var v = vistos(), lim = hoy.getTime() - DIAS_REV * 86400000;
+    var lim = hoy.getTime() - DIAS_REV * 86400000;
     var sb = sinServidorSobres() ? null : SB(), pendFila = {}, accion = [], listos = [];
     if (sb) sb.pendientes.forEach(function (p) { if (p.mov.fila > 0) { pendFila[p.mov.fila] = p; accion.push({ tipo: p.sentido === 'entra' ? 'entra' : 'sobre', mov: p.mov, p: p }); } });
     var ajFila = {};   // v2.9.0: compras de tarjetas que no están en Cuentas → "¿Es tuya?"
     D.movimientos.forEach(function (m) { if (m.fila > 0 && m.fecha && new Date(m.fecha).getTime() >= lim - 30 * 86400000 && C.tarjetaDesconocida(D, m)) { ajFila[m.fila] = 1; accion.push({ tipo: 'ajena', mov: m, u4: C.tarjetaDesconocida(D, m) }); } });
     var so = sinOrigen().filter(function (x) { return !ajFila[x.mov.fila]; }), soFila = {};
     so.forEach(function (x) { soFila[x.mov.fila] = 1; accion.push({ tipo: 'origen', mov: x.mov, cuenta: x.cuenta }); });
-    var nuevos = D.movimientos.filter(function (m) { return m.fila > 0 && m.fecha && new Date(m.fecha).getTime() >= lim && !v[claveMov(m)]; });
+    var nuevos = D.movimientos.filter(function (m) { return m.fila > 0 && m.fecha && new Date(m.fecha).getTime() >= lim && !visto(m); });
     // v2.11.0 (#52): compras de tarjetas desactivadas → "¿Activarla?"
-    var inFila = {}, inNo = leerJSONSeguro('mf-inact-no') || [], inCta = {};
-    D.movimientos.forEach(function (m) { if (m.fila > 0 && m.fecha && new Date(m.fecha).getTime() >= lim && tarjetaInactiva(m) && inNo.indexOf(m.fila) < 0 && !inCta[m.cuenta] && !ajFila[m.fila]) { inCta[m.cuenta] = 1; inFila[m.fila] = 1; accion.push({ tipo: 'inactiva', mov: m }); } });
+    var inFila = {}, inCta = {};
+    D.movimientos.forEach(function (m) { if (m.fila > 0 && m.fecha && new Date(m.fecha).getTime() >= lim && tarjetaInactiva(m) && !revTiene('inact', kMov(m)) && !inCta[m.cuenta] && !ajFila[m.fila]) { inCta[m.cuenta] = 1; inFila[m.fila] = 1; accion.push({ tipo: 'inactiva', mov: m }); } });
     // v2.11.0 (#49): dos cobros iguales seguidos → "¿Cobro repetido?"
     var repFila = {};
     cobrosRepetidos().forEach(function (p) { if (ajFila[p.a.fila] || ajFila[p.b.fila]) return; repFila[p.a.fila] = repFila[p.b.fila] = 1; accion.push({ tipo: 'repetido', mov: p.b, a: p.a }); });
@@ -8871,6 +8958,8 @@ var App = (function () {
           cuerpo += '<div class="rev-q">Salió de ' + esc(cuentaPrincipal() || 'la cuenta') + '. ¿La sacaste de un sobre?' + (a.p.asignado > 0.005 ? ' (faltan ' + txt(a.p.falta, m.moneda) + ')' : '') + '</div><div class="chips">' +
             sug.map(function (s, i) { return chipRev('✉ ' + esc(nomSobre(s)), 'App.rvSacar(' + f + ',\'' + q(s) + '\')', i === 0); }).join('') +
             chipRev(sug.length ? 'Otro sobre…' : 'Elegir sobre…', 'App.formAsignar(' + f + ')') + chipRev('🪙 No, del disponible', 'App.rvDisponible(' + f + ')') + '</div>';
+        } else if (a.tipo === 'entra' && !revTiene('met', kMov(m)) && (a.met = infoMetidas(a.p))) {   // v2.31.0 (#94)
+          cuerpo = bloqueMetidas(a, a.met);
         } else if (a.tipo === 'entra') {
           var sug2 = sugerirSobres(m, 'entra');
           cuerpo = '<div class="rev-q">Entró a ' + esc(cuentaPrincipal() || 'la cuenta') + '. ¿La metiste a un sobre?' + (a.p.asignado > 0.005 ? ' (faltan ' + txt(a.p.falta, m.moneda) + ')' : '') + '</div><div class="chips">' +
@@ -9032,8 +9121,8 @@ var App = (function () {
   /** Crea la línea "IVA · X" (estimada) para los cobros de comercios marcados con IVA aparte */
   function autoIVA() {
     if (!D) return;
-    var p = ivaPrefs(), lim = hoy.getTime() - DIAS_REV * 86400000, hechos = {}, n = 0, ya = leerJSONSeguro('mf-iva-hechos') || [];
-    ya.forEach(function (k) { hechos[k] = 1; });   // si borrás un IVA, no se vuelve a crear
+    var p = ivaPrefs(), lim = hoy.getTime() - DIAS_REV * 86400000, hechos = {}, n = 0, ya = [];
+    var sv = (revServidor() || {}).iva || {}; Object.keys(sv).concat(Object.keys(revPend.iva || {}), leerJSONSeguro('mf-iva-hechos') || []).forEach(function (k) { hechos[k] = 1; });   // v2.31.0: si borrás un IVA, no se vuelve a crear en ningún aparato
     D.movimientos.forEach(function (m) { if (/^IVA-/.test(m.autorizacion || '')) hechos[m.autorizacion] = 1; });
     D.movimientos.forEach(function (m) {
       if (m.fila <= 0 || !m.fecha || new Date(m.fecha).getTime() < lim || !esCobroConIVA(m) || esIVA(m) || p[claveIVA(m)] !== true) return;
@@ -9046,14 +9135,14 @@ var App = (function () {
         comercio: 'IVA · ' + (nombreSug(nombreBonito(m.comercio)) || 'cobro'), lugar: '', cuenta: m.cuenta, categoria: m.categoria || '', sobre: C.esFamilia(m) ? '' : (sb[0] && sb[0].sobre) || m.sobre || '',
         nota: 'IVA estimado (13%) · se confirma cuando el banco lo aplique', origen: 'Manual', autorizacion: aut, recordarRegla: false }], 'IVA · ' + (m.comercio || 'cobro') + ' · ' + txt(monto, m.moneda));
     });
-    if (n) guardar('mf-iva-hechos', JSON.stringify(ya.slice(-300)));
+    if (n) revMarcar('iva', ya);
     if (n) toast('🧾 Anoté ' + n + ' IVA estimado' + (n === 1 ? '' : 's') + '. Confirmalo cuando el banco lo aplique.', 4000);
   }
   /** v2.11.0 (#51): el día del corte, cada compra tasa cero carga su cuota a la tarjeta (fila "Cuota tasa cero") */
   function autoCuotasTC() {
     if (!D || !(D.tasaCero || []).length) return;
-    var ya = leerJSONSeguro('mf-tc-hechos') || [], hechos = {}, nuevas = 0, porTj = {};
-    ya.forEach(function (k) { hechos[k] = 1; });
+    var ya = [], hechos = {}, nuevas = 0, porTj = {};
+    var sv = (revServidor() || {}).tc || {}; Object.keys(sv).concat(Object.keys(revPend.tc || {}), leerJSONSeguro('mf-tc-hechos') || []).forEach(function (k) { hechos[k] = 1; });   // v2.31.0: igual en todos los aparatos
     D.movimientos.forEach(function (m) { if (/^TC-/.test(m.autorizacion || '')) hechos[m.autorizacion] = 1; });
     D.cuentas.forEach(function (c) {
       if (c.tipo !== 'Tarjeta de crédito' || !c.diaCorte) return;
@@ -9070,7 +9159,7 @@ var App = (function () {
       });
     });
     if (nuevas) {
-      guardar('mf-tc-hechos', JSON.stringify(ya.slice(-500)));
+      revMarcar('tc', ya);
       toast('◷ ' + Object.keys(porTj).map(function (k) { var o = porTj[k]; return 'Corte ' + k + ': ' + o.n + ' cuota' + (o.n === 1 ? '' : 's') + ' tasa cero · ' + dosMon(o); }).join(' · '), 5000);
     }
   }
@@ -9261,6 +9350,70 @@ var App = (function () {
       unirSacadas(p, info.exacta, null); n++;
     });
     if (n) { sbMemo = null; toast('✓ ' + n + ' pago' + (n === 1 ? '' : 's') + ' unido' + (n === 1 ? '' : 's') + ' con lo que sacaste de los sobres', 3500); pintar(); }
+  }
+  // ---- v2.31.0 (#94): ingreso que ya metiste a un sobre con 📥 Meter (desde el disponible) → se une solo
+  function metidasLibres(usados) {
+    usados = usados || sacadasUsadas();
+    return D.movimientos.filter(function (m) { return m.tipo === C.TIPO_METER && m.fila > 0 && m.autorizacion && !usados[m.autorizacion] && /desde el disponible/i.test(m.comercio || ''); });
+  }
+  /** Metidas que pueden ser de este ingreso: hechas desde el día antes hasta 4 días después, misma moneda */
+  function infoMetidas(p, libres) {
+    if (!p || p.sentido !== 'entra' || p.mov.fila <= 0) return null;
+    var dia0 = new Date(p.mov.fecha); dia0 = new Date(dia0.getFullYear(), dia0.getMonth(), dia0.getDate() - 1).getTime();
+    var t = new Date(p.mov.fecha).getTime(), mon = p.mov.moneda === 'USD' ? 'USD' : 'CRC';
+    var cand = (libres || metidasLibres()).filter(function (x) { var tx = new Date(x.fecha).getTime(); return (x.moneda === 'USD' ? 'USD' : 'CRC') === mon && tx >= dia0 && tx <= t + 4 * 86400000; })
+      .sort(function (a, b) { return Math.abs(new Date(a.fecha).getTime() - t) - Math.abs(new Date(b.fecha).getTime() - t); });
+    if (!cand.length) return null;
+    var objetivo = Math.round(p.falta * 100), exactas = [], lim = Math.min(cand.length, 8);
+    (function buscar(i, elegidas, suma) {
+      if (exactas.length > 1) return;
+      if (suma === objetivo && elegidas.length) { exactas.push(elegidas.slice()); return; }
+      if (i >= lim || suma > objetivo || elegidas.length >= 4) return;
+      elegidas.push(cand[i]); buscar(i + 1, elegidas, suma + Math.round(cand[i].monto * 100)); elegidas.pop();
+      buscar(i + 1, elegidas, suma);
+    })(0, [], 0);
+    var usar;
+    if (exactas.length) usar = exactas[0];
+    else { usar = []; var acum = 0; cand.slice().sort(function (a, b) { return b.monto - a.monto; }).forEach(function (x) { if (acum + x.monto <= p.falta + 0.004) { usar.push(x); acum += x.monto; } }); }
+    if (!usar.length) return null;
+    usar.sort(function (a, b) { return new Date(a.fecha) - new Date(b.fecha); });
+    var suma = usar.reduce(function (a, x) { return a + x.monto; }, 0);
+    return { exacta: exactas.length ? exactas[0] : null, unica: exactas.length === 1, usar: usar, suma: Math.round(suma * 100) / 100, falta: Math.round((p.falta - suma) * 100) / 100 };
+  }
+  function unirMetidas(p, usar) {
+    var m = p.mov, suma = usar.reduce(function (a, x) { return a + x.monto; }, 0);
+    var nombres = usar.map(function (x) { return x.sobre; }).join(' + '), auts = usar.map(function (x) { return x.autorizacion; }).join(' ');
+    encolar('guardarSobresMov', [[{ fecha: fechaSobre(m), sobre: '', monto: Math.round(suma * 100) / 100, tipo: 'Al sobre', movimiento: m.fila, grupo: grupoNuevo(), nota: 'Metido a ' + nombres + ' · ' + auts }]], 'Ingreso ya metido a ' + nombres);
+    if (Math.round((p.falta - suma) * 100) <= 0) marcarVistos([m]);
+    sbMemo = null;
+  }
+  function autoMetido() {
+    if (!D || sinServidorSobres()) return;
+    var usados = sacadasUsadas(), libres = metidasLibres(usados);
+    if (!libres.length) return;
+    var n = 0, pend = SB().pendientes.filter(function (p) { return p.sentido === 'entra' && p.mov.fila > 0; });
+    pend.forEach(function (p) {
+      var info = infoMetidas(p, libres.filter(function (x) { return !usados[x.autorizacion]; }));
+      if (!info || !info.exacta || !info.unica) return;
+      var t = new Date(p.mov.fecha).getTime();   // dudas: otro ingreso igual esos días → se pregunta en Para revisar
+      if (pend.some(function (q2) { return q2 !== p && Math.abs(q2.falta - p.falta) < 0.01 && Math.abs(new Date(q2.mov.fecha).getTime() - t) < 4 * 86400000; })) return;
+      info.exacta.forEach(function (x) { usados[x.autorizacion] = 1; });
+      unirMetidas(p, info.exacta); n++;
+    });
+    if (n) { toast('✓ ' + (n === 1 ? 'Un ingreso ya estaba' : n + ' ingresos ya estaban') + ' en un sobre: lo uní con lo que metiste', 3500); pintar(); }
+  }
+  function rvMetidas(fila, si) {
+    var p = SB().pendientes.filter(function (x) { return x.mov.fila === fila; })[0]; if (!p) return pintar();
+    if (!si) { revMarcar('met', [kMov(p.mov)]); return pintar(); }
+    var info = infoMetidas(p); if (!info) return pintar();
+    unirMetidas(p, info.usar); pintar();
+    toast(info.falta > 0.004 ? '✓ Unido. Quedan ' + txt(info.falta, p.mov.moneda) + ' por asignar' : '✓ Listo: ya estaba en ' + info.usar.map(function (x) { return nomSobre(x.sobre); }).join(' + '), 3000);
+  }
+  function bloqueMetidas(a, info) {
+    var f = a.mov.fila;
+    return '<div class="rev-q">Después metiste <b>' + txt(info.suma, a.mov.moneda) + '</b> a ' + info.usar.map(function (x) { return '<b>' + esc(nomSobre(x.sobre)) + '</b>'; }).join(' + ') + ' desde el disponible. ¿Era esta plata?' +
+      (info.falta > 0.004 ? ' (quedarían ' + txt(info.falta, a.mov.moneda) + ' por asignar)' : '') + '</div><div class="chips">' +
+      chipRev('✓ Sí, es eso', 'App.rvMetidas(' + f + ',1)', true) + chipRev('No', 'App.rvMetidas(' + f + ',0)') + '</div>';
   }
   /** Para revisar: respuestas a "Antes sacaste ₡X de N sobres" */
   function rvSacadas(fila, que, resto) {
@@ -9493,7 +9646,7 @@ var App = (function () {
   function calcUsarHist(i) { var h = CALC.hist[i]; if (!h) return; CALC.expr = String(h.r).replace('.', ','); CALC.verHist = false; pintarCalc(); }
 
   return {
-    rvSacar: rvSacar, rvDisponible: rvDisponible, rvMeter: rvMeter, formSacarMeter: formSacarMeter, smMov: smMov, smBoton: smBoton, guardarSacarMeter: guardarSacarMeter,
+    rvSacar: rvSacar, rvDisponible: rvDisponible, rvMetidas: rvMetidas, rvMeter: rvMeter, formSacarMeter: formSacarMeter, smMov: smMov, smBoton: smBoton, guardarSacarMeter: guardarSacarMeter,
     rvIVA: rvIVA, formIVA: formIVA, ivaCambiar: ivaCambiar, formConfirmar: formConfirmar, guardarConfirmar: guardarConfirmar, rvDireccion: rvDireccion,
     rvSobre: rvSobre, rvRepartir: rvRepartir, rvOrigen: rvOrigen, rvCategoria: rvCategoria, rvTodoBien: rvTodoBien, rvRaro: rvRaro, rvCubrir: rvCubrir,
     formOrigenPlata: formOrigenPlata, guardarOrigenPlata: guardarOrigenPlata,

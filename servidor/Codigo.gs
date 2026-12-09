@@ -2077,13 +2077,17 @@ function asegurarAvisoEdicion_() {
  * Al abrir o volver a la app, en UNA sola llamada: ¿hay PIN? + los datos.
  * Si la app ya tiene la marca actual, responde "sin cambios" (rápido, sin leer la hoja).
  */
-function abrirApp_(sesion, marca) {
+function abrirApp_(sesion, marca, ajVer) {
   var acc = estadoAcceso();
   if (acc.pinActivo && !sesionValida_(sesion)) return { acceso: acc, bloqueado: true };
   asegurarAvisoEdicion_();
   var p = PropertiesService.getScriptProperties(), actual = marcaDatos_();
   var r = { acceso: acc, marca: actual, ultimaRevision: p.getProperty('ULTIMA_REVISION') };
-  if (marca && String(marca) === actual) { r.sinCambios = true; r.hoy = new Date().toISOString(); }
+  if (marca && String(marca) === actual) {
+    r.sinCambios = true; r.hoy = new Date().toISOString();
+    // v2.31.0 (#95): los datos no cambiaron, pero otro aparato cambió ajustes o lo revisado → se mandan solo los ajustes
+    if (ajVer !== undefined && String(ajVer) !== ajVer_()) { try { r.ajustes = obtenerAjustes_(); } catch (e) { console.log('Ajustes: ' + e); } }
+  }
   else r.datos = datosRapidos_();   // v2.23.0 (#78 B)
   return r;
 }
@@ -2143,7 +2147,7 @@ function guardarBanco_(b) {
       if (!fila) throw new Error('Ya no hay espacio para más bancos (son 10). Quitá uno que no uses.');
     }
     escribirFila_(h, fila, cols, { 'Banco': nom, 'Correo de notificaciones': cor, 'Estado': b.activo === false ? 'Inactivo' : 'Activo' });
-    return bancosConfig_();
+    marcarAjustes_(); return bancosConfig_();
   });
 }
 function quitarBanco_(fila, ctl) {
@@ -2152,7 +2156,7 @@ function quitarBanco_(fila, ctl) {
     if (!x) throw new Error('No encontré ese banco (¿se cambió la hoja?). Recargá los datos.');
     if (ctl && ctl.nombre && ctl.nombre !== x.nombre) throw new Error('La fila cambió en la hoja. Recargá los datos.');
     escribirFila_(h, fila, cols, { 'Banco': '', 'Correo de notificaciones': '', 'Estado': '' });
-    return bancosConfig_();
+    marcarAjustes_(); return bancosConfig_();
   });
 }
 
@@ -2731,7 +2735,7 @@ function fijarMinutosCorreos_(n) {
   if (MINUTOS_CORREOS.indexOf(n) < 0) throw new Error('Elegí 5, 10, 15 o 30 minutos.');
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'procesarCorreos') ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('procesarCorreos').timeBased().everyMinutes(n).create();
-  props_().setProperty('MIN_CORREOS', String(n));
+  props_().setProperty('MIN_CORREOS', String(n)); marcarAjustes_();
   return { minutos: n };
 }
 
@@ -2926,7 +2930,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.30.0';
+var VERSION_APP = '2.31.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -2991,6 +2995,7 @@ var API = {
   probarRecordatorio: function () { return enviarRecordatorios_(true); },
   // v2.5
   guardarPreferencias: function (p) { return guardarPreferencias_(p); },
+  marcarRevision: function (p) { return marcarRevision_(p); },   // v2.31.0 (#95)
   activarAvisosTelefono: function () { return activarAvisosTelefono_(); },
   resumenAvisos: function () { return resumenAvisos_(); },
   probarResumenCorreo: function () { return enviarResumenCorreo_(true); },
@@ -3033,7 +3038,7 @@ function doPost(e) {
     if (!claveValida_(d.clave)) throw new Error('CLAVE_INVALIDA');
     if (d.accion === 'ping') r = { ok: true, resultado: 'Conectado a ' + libro_().getName() };
     else if (d.accion === 'estadoAcceso') r = { ok: true, resultado: estadoAcceso() };
-    else if (d.accion === 'abrirApp') r = { ok: true, resultado: abrirApp_(d.sesion, (d.args || [])[0]) };            // v2.14 (#61)
+    else if (d.accion === 'abrirApp') r = { ok: true, resultado: abrirApp_(d.sesion, (d.args || [])[0], (d.args || [])[1]) };            // v2.14 (#61)
     else if (d.accion === 'revisarAlAbrir') r = { ok: true, resultado: revisarAlAbrir_(!!(d.args || [])[0]) };
     else if (d.accion === 'verificarPIN') r = { ok: true, resultado: verificarPIN((d.args || [])[0]) };
     else if (d.accion === 'activarHuella') r = { ok: true, resultado: activarHuella_((d.args || [])[0], (d.args || [])[1]) };
@@ -3194,6 +3199,8 @@ function obtenerAjustes_() {
     bancosCfg: (function () { try { return bancosConfig_(); } catch (e) { return null; } })(),   // v2.14 (#58d)
     version: VERSION_APP,
     prefs: prefs_(),
+    ver: ajVer_(),   // v2.31.0 (#95): si cambia, los otros aparatos traen los ajustes
+    revision: revision_(),
     ajenasSaltadas: ajenasSaltadas_(),
     actualizacion: estadoActualizacion_()
   };
@@ -3305,17 +3312,67 @@ function guardarServicios_(cfg) {
   if (!cfg || !Array.isArray(cfg.lista)) throw new Error('Faltan los servicios.');
   var c = Calc.serviciosMarcar(cfg, '', '', null, new Date());   // limpia pagos viejos
   props_().setProperty('SERVICIOS', JSON.stringify(c));
-  marcarCambio_();
+  marcarCambio_(); marcarAjustes_();
   return c;
 }
 
 function guardarPreferencias_(parcial) {
-  var p = prefs_();
-  Object.keys(parcial || {}).forEach(function (k) { p[k] = parcial[k]; });
-  props_().setProperty('PREFS', JSON.stringify(p));
+  var p = conBloqueo_(function () {   // v2.31.0: con candado (dos aparatos a la vez no se pisan)
+    var x = prefs_();
+    Object.keys(parcial || {}).forEach(function (k) { x[k] = parcial[k]; });
+    props_().setProperty('PREFS', JSON.stringify(x));
+    return x;
+  });
   if (parcial && parcial.avisos) configurarAvisoCorreo_(p.avisos);
   if (parcial && (parcial.flotante || parcial.cortes)) marcarCambio_();   // v2.19: la app de la casa ve el cambio de corte al instante
+  marcarAjustes_();   // v2.31.0 (#95): los otros aparatos traen las preferencias nuevas
   return p;
+}
+
+// ---------------------------------------------------------------------
+// v2.31.0 (#95) · LO REVISADO, IGUAL EN TODOS LOS APARATOS
+// Lo que se resolvió en «Para revisar» (visto, «son dos compras distintas», «no es el pago de…», IVA o cuota
+// borrados para que no se vuelvan a crear…) se guarda aquí y no solo en el teléfono.
+// Formato: { ver, g: { grupo: { clave: día } } }. «día» = días desde 1970 en que se marcó (para limpiar lo viejo).
+// Va en trozos de propiedades REVISION_0..n (cada propiedad aguanta ~9 KB).
+// ---------------------------------------------------------------------
+var REV_TROZO_ = 8000, REV_GRUPOS_ = { v: 75, rep: 75, inact: 75, md: 75, vjdup: 200, vjsug: 400, plan: 75, iva: 130, tc: 160, met: 75 };
+function ajVer_() { return props_().getProperty('AJ_VER') || '0'; }
+function marcarAjustes_() { try { var p = props_(); p.setProperty('AJ_VER', String(Math.max(Date.now(), Number(p.getProperty('AJ_VER') || 0) + 1))); } catch (e) { console.log('AJ_VER: ' + e); } }
+function revision_() {
+  var p = props_(), n = Number(p.getProperty('REVISION_N') || 0), s = '';
+  for (var i = 0; i < n; i++) s += p.getProperty('REVISION_' + i) || '';
+  var r = null; try { r = s ? JSON.parse(s) : null; } catch (e) { r = null; }
+  if (!r || typeof r !== 'object') r = { ver: 0, g: {} };
+  if (!r.g) r.g = {};
+  return r;
+}
+function guardarRevision_(r) {
+  var p = props_(), s = JSON.stringify(r), n = Math.max(1, Math.ceil(s.length / REV_TROZO_)), viejo = Number(p.getProperty('REVISION_N') || 0), o = {};
+  for (var i = 0; i < n; i++) o['REVISION_' + i] = s.substr(i * REV_TROZO_, REV_TROZO_);
+  o.REVISION_N = String(n);
+  p.setProperties(o);
+  for (var j = n; j < viejo; j++) p.deleteProperty('REVISION_' + j);
+}
+/** Suma lo que manda un aparato ({ grupo: [claves] } o { grupo: { clave: 1 } }) y devuelve todo. Nunca quita nada (salvo lo muy viejo). */
+function marcarRevision_(parcial) {
+  var r = conBloqueo_(function () {
+    var x = revision_(), dia = Math.floor(Date.now() / 86400000), cambio = false;
+    Object.keys(parcial || {}).forEach(function (g) {
+      if (!REV_GRUPOS_[g]) return;
+      var l = parcial[g], claves = Array.isArray(l) ? l : Object.keys(l || {});
+      var dest = x.g[g] = x.g[g] || {};
+      claves.forEach(function (k) { k = String(k || '').slice(0, 60); if (k && dest[k] === undefined) { dest[k] = dia; cambio = true; } });
+    });
+    Object.keys(x.g).forEach(function (g) {   // limpia lo marcado hace mucho (ya no sale en Para revisar)
+      var lim = dia - (REV_GRUPOS_[g] || 75), o = x.g[g];
+      Object.keys(o).forEach(function (k) { if (o[k] < lim) { delete o[k]; cambio = true; } });
+    });
+    if (cambio) { x.ver = Date.now(); guardarRevision_(x); }
+    return x;
+  });
+  marcarAjustes_();
+  return { revision: r, ver: ajVer_() };
 }
 
 // ---------------------------------------------------------------------
@@ -3895,7 +3952,7 @@ function apiCasa_(token, accion, args) {
 // =====================================================================
 var FCM_PROYECTO = 'mis-finanzas-516512';
 function dispositivos_() { try { return JSON.parse(props_().getProperty('DISPOSITIVOS') || '[]'); } catch (e) { return []; } }
-function guardarDispositivos_(l) { props_().setProperty('DISPOSITIVOS', JSON.stringify(l.slice(-10))); }
+function guardarDispositivos_(l) { props_().setProperty('DISPOSITIVOS', JSON.stringify(l.slice(-10))); marcarAjustes_(); }
 function dispositivosPublico_() { return dispositivos_().map(function (d) { return { id: d.id, nombre: d.nombre, sonido: d.sonido !== false, fecha: d.fecha }; }); }
 function registrarDispositivo_(d) {
   if (!d || !d.token || !d.id) throw new Error('Falta el código del dispositivo.');
