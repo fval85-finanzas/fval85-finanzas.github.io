@@ -2968,7 +2968,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.33.0';
+var VERSION_APP = '2.34.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -3257,7 +3257,7 @@ function guardarRecordatorios_(activo) {
 /** Lo que corre solo cada mañana. */
 function procesarDiario() {
   procesarRecurrentes();
-  if (props_().getProperty('RECORDATORIOS') === 'si') enviarRecordatorios_(false);
+  // v2.34.0 (#100): el correo viejo de recordatorios ya no se manda; todo va en el resumen de la mañana (Ajustes → Avisos)
   try { tareasDespuesDeLeer_(); } catch (e) { console.log(e); }
   marcarCambio_();   // v2.14: la app trae todo de nuevo la próxima vez que abra
 }
