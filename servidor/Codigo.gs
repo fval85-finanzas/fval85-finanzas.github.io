@@ -2930,7 +2930,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.31.0';
+var VERSION_APP = '2.32.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 

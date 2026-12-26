@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.31.0';
+  var VERSION_WEB = '2.32.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -8949,7 +8949,7 @@ var App = (function () {
           cuerpo = '<div class="rev-q">Llegó una compra con la tarjeta <b>••' + esc(a.u4) + '</b>, que no está en tus cuentas. <b>¿Es tuya?</b></div><div class="ajena-op">' +
             chipRev('➕ Sí, agregarla a mis cuentas', 'App.rvAjena(' + f + ',\'si\')') + chipRev('👪 De mi familia · solo para viajes', 'App.formFamiliaTarjeta(\'' + q(a.u4) + '\',' + f + ')', true) + chipRev('🚫 No es mía · ignorar esta tarjeta', 'App.rvAjena(' + f + ',\'no\')') +
             chipRev('1️⃣ Solo esta vez (borrar esta compra)', 'App.rvAjena(' + f + ',\'una\')') + '</div><div class="suave chico" style="margin-top:8px">No se anota en ninguna cuenta ni sobre hasta que respondás.</div>';
-        } else if (a.tipo === 'sobre' && !sacadasNo[f] && (a.sac = infoSacadas(a.p))) {
+        } else if (a.tipo === 'sobre' && !sacadasNo[f] && (a.sac = infoSacadas(a.p, null, true))) {
           if (m.tipo === 'Gasto' && !m.categoria) cuerpo += '<div class="rev-q">¿Qué categoría?</div><div class="chips">' + sugerirCategorias(m).map(function (c) { return chipRev(iconoMov({ tipo: 'Gasto', categoria: c })[0] + ' ' + esc(c), 'App.rvCategoria(' + f + ',\'' + q(c) + '\',1)', false); }).join('') + chipRev('Otra…', 'App.formMovimiento(' + f + ')') + '</div>';
           cuerpo += bloqueSacadas(a, a.sac);
         } else if (a.tipo === 'sobre') {
@@ -8957,7 +8957,7 @@ var App = (function () {
           if (m.tipo === 'Gasto' && !m.categoria) cuerpo += '<div class="rev-q">¿Qué categoría?</div><div class="chips">' + sugerirCategorias(m).map(function (c) { return chipRev(iconoMov({ tipo: 'Gasto', categoria: c })[0] + ' ' + esc(c), 'App.rvCategoria(' + f + ',\'' + q(c) + '\',1)', false); }).join('') + chipRev('Otra…', 'App.formMovimiento(' + f + ')') + '</div>';
           cuerpo += '<div class="rev-q">Salió de ' + esc(cuentaPrincipal() || 'la cuenta') + '. ¿La sacaste de un sobre?' + (a.p.asignado > 0.005 ? ' (faltan ' + txt(a.p.falta, m.moneda) + ')' : '') + '</div><div class="chips">' +
             sug.map(function (s, i) { return chipRev('✉ ' + esc(nomSobre(s)), 'App.rvSacar(' + f + ',\'' + q(s) + '\')', i === 0); }).join('') +
-            chipRev(sug.length ? 'Otro sobre…' : 'Elegir sobre…', 'App.formAsignar(' + f + ')') + chipRev('🪙 No, del disponible', 'App.rvDisponible(' + f + ')') + '</div>';
+            chipRev('✉ Varios sobres…', 'App.formVariosSale(' + f + ')') + chipRev(sug.length ? 'Otro sobre…' : 'Elegir sobre…', 'App.formAsignar(' + f + ')') + chipRev('🪙 No, del disponible', 'App.rvDisponible(' + f + ')') + '</div>';
         } else if (a.tipo === 'entra' && !revTiene('met', kMov(m)) && (a.met = infoMetidas(a.p))) {   // v2.31.0 (#94)
           cuerpo = bloqueMetidas(a, a.met);
         } else if (a.tipo === 'entra') {
@@ -9286,16 +9286,22 @@ var App = (function () {
     (D.sobresMov || []).forEach(function (x) { var re = /(SOB-[\w-]+|SAC-[\w-]+)/g, mm; while ((mm = re.exec(x.nota || ''))) usados[mm[1]] = 1; });
     return usados;
   }
-  function sacadasLibres(usados) {
+  function sacadasLibres(usados, todas) {
     usados = usados || sacadasUsadas();
-    return D.movimientos.filter(function (m) { return m.tipo === C.TIPO_SACAR && m.fila > 0 && m.autorizacion && !usados[m.autorizacion] && /para (pagar|pasar)/i.test(m.comercio || ''); });
+    return D.movimientos.filter(function (m) { return m.tipo === C.TIPO_SACAR && m.fila > 0 && m.autorizacion && !usados[m.autorizacion] && (todas || /para (pagar|pasar)/i.test(m.comercio || '')); });
   }
   /** Sacadas que pueden ser de este pago: { lista (candidatas), exacta (subconjunto que suma justo) , usar (lo que se propone), suma, falta } */
-  function infoSacadas(p, libres) {
+  function infoSacadas(p, libres, despues) {
     if (!p || p.sentido !== 'sale' || p.mov.fila <= 0) return null;
-    var t = new Date(p.mov.fecha).getTime();
+    var t = new Date(p.mov.fecha).getTime(), mon = p.mov.moneda === 'USD' ? 'USD' : 'CRC';
     // las más cercanas al pago primero (si hay varias combinaciones, gana la de lo sacado justo antes)
-    var cand = (libres || sacadasLibres()).filter(function (x) { var tx = new Date(x.fecha).getTime(); return tx <= t + 3600000 && tx >= t - 4 * 86400000; })
+    // v2.32.0 (#98): con «despues», también lo sacado hasta 2 días después del pago (cualquier sacada sin usar; solo se sugiere, nunca se une sola)
+    var cand = (libres || sacadasLibres(null, despues)).filter(function (x) {
+      var tx = new Date(x.fecha).getTime();
+      if ((x.moneda === 'USD' ? 'USD' : 'CRC') !== mon) return false;
+      var antes = tx <= t + 3600000 && tx >= t - 4 * 86400000 && /para (pagar|pasar)/i.test(x.comercio || '');
+      return antes || (despues && tx > t + 3600000 && tx <= t + 2 * 86400000);
+    })
       .sort(function (a, b) { return Math.abs(new Date(a.fecha).getTime() - t) - Math.abs(new Date(b.fecha).getTime() - t); });
     if (!cand.length) return null;
     var objetivo = Math.round(p.falta * 100), exactas = [];
@@ -9315,7 +9321,9 @@ var App = (function () {
       usar.sort(function (a, b) { return new Date(a.fecha) - new Date(b.fecha); });
     }
     var suma = usar.reduce(function (a, x) { return a + x.monto; }, 0);
-    return { lista: cand, exacta: exactas.length ? exactas[0] : null, unica: exactas.length === 1, usar: usar, suma: Math.round(suma * 100) / 100, falta: Math.round((p.falta - suma) * 100) / 100 };
+    if (!usar.length) return null;
+    return { lista: cand, exacta: exactas.length ? exactas[0] : null, unica: exactas.length === 1, usar: usar, suma: Math.round(suma * 100) / 100, falta: Math.round((p.falta - suma) * 100) / 100,
+      despues: usar.some(function (x) { return new Date(x.fecha).getTime() > t + 3600000; }) };
   }
   /** Une el pago con esas sacadas; si sobra algo por cubrir: del disponible o de otro sobre */
   function unirSacadas(p, usar, resto) {
@@ -9418,7 +9426,7 @@ var App = (function () {
   /** Para revisar: respuestas a "Antes sacaste ₡X de N sobres" */
   function rvSacadas(fila, que, resto) {
     var p = SB().pendientes.filter(function (x) { return x.mov.fila === fila; })[0]; if (!p) return pintar();
-    var info = infoSacadas(p);
+    var info = infoSacadas(p, null, true);
     if (que === 'no') return rvDisponible(fila);
     if (!info) return pintar();
     if (que === 'si') {
@@ -9430,7 +9438,7 @@ var App = (function () {
   }
   function formRestoSacadas(fila) {
     var p = SB().pendientes.filter(function (x) { return x.mov.fila === fila; })[0]; if (!p) return;
-    var info = infoSacadas(p);
+    var info = infoSacadas(p, null, true);
     var sbs = SB().lista.filter(function (s) { return s.moneda !== 'USD' && s.saldo > 0.005; });
     abrir('<h2>¿De qué sobre salen los ' + txt(info.falta, 'CRC') + '?</h2><div class="suave">El resto del pago (' + esc(nombreBonito(p.mov.comercio) || p.mov.tipo) + ').</div><div class="caja sinpad" style="margin-top:10px">' +
       sbs.map(function (s) { return '<button class="item" onclick="App.cerrar();App.rvSacadas(' + fila + ',\'si\',\'' + q(s.nombre) + '\')"><span class="cuerpo"><span class="nombre" style="display:block">✉ ' + esc(nomSobre(s.nombre)) + '</span><span class="det" style="display:block">tiene ' + txt(s.saldo, 'CRC') + '</span></span></button>'; }).join('') +
@@ -9443,8 +9451,57 @@ var App = (function () {
       (info.falta > 0.004 ? '<div class="fila chico acento"><span>Falta</span><b>' + txt(info.falta, 'CRC') + '</b></div>' : '') + '</div>';
     if (info.falta > 0.004) return '<div class="rev-q">Sacaste <b>' + txt(info.suma, 'CRC') + ' de ' + n + ' sobre' + (n === 1 ? '' : 's') + '</b>; el pago fue de ' + txt(a.p.falta, m.moneda) + '.</div>' + lista +
       '<div class="suave chico">¿Y los ' + txt(info.falta, 'CRC') + ' que faltan?</div><div class="chips">' + chipRev('🪙 Del disponible', 'App.rvSacadas(' + f + ',\'si\',\'disponible\')', true) + chipRev('📤 De otro sobre…', 'App.rvSacadas(' + f + ',\'si\',\'otro\')') + chipRev('No era para este pago', 'App.rvSacadasNo(' + f + ')') + '</div>';
-    return '<div class="rev-q">Antes sacaste <b>' + txt(info.suma, 'CRC') + ' de ' + n + ' sobre' + (n === 1 ? '' : 's') + '</b>. ¿Es para este pago?</div>' + lista +
-      '<div class="chips">' + chipRev('✓ Sí, es eso', 'App.rvSacadas(' + f + ',\'si\')', true) + chipRev('Otro sobre…', 'App.formAsignar(' + f + ')') + chipRev('🪙 No, del disponible', 'App.rvSacadas(' + f + ',\'no\')') + '</div>';
+    return '<div class="rev-q">' + (info.despues ? 'Después sacaste' : 'Antes sacaste') + ' <b>' + txt(info.suma, 'CRC') + ' de ' + n + ' sobre' + (n === 1 ? '' : 's') + '</b>. ¿Es para este pago?</div>' + lista +
+      '<div class="chips">' + chipRev('✓ Sí, es eso', 'App.rvSacadas(' + f + ',\'si\')', true) + chipRev('✉ Varios sobres…', 'App.formVariosSale(' + f + ')') + chipRev('No era para este pago', 'App.rvSacadasNo(' + f + ')') + chipRev('🪙 No, del disponible', 'App.rvSacadas(' + f + ',\'no\')') + '</div>';
+  }
+  // ---- v2.32.0 (#98 A): una salida (SINPE, pago…) que sacaste de VARIOS sobres
+  var VS = null;
+  function formVariosSale(fila) {
+    var p = SB().pendientes.filter(function (x) { return x.mov.fila === fila; })[0]; if (!p) return pintar();
+    var m = p.mov, mon = m.moneda === 'USD' ? 'USD' : 'CRC', sug = sugerirSobres(m, 'sale');
+    var sbs = SB().lista.filter(function (s) { return (s.moneda === 'USD' ? 'USD' : 'CRC') === mon; })
+      .sort(function (a, b) { var ia = sug.indexOf(a.nombre), ib = sug.indexOf(b.nombre); if (ia < 0) ia = 99; if (ib < 0) ib = 99; return ia - ib || b.saldo - a.saldo; });
+    VS = { fila: fila, falta: p.falta, mon: mon, sobres: sbs.map(function (s) { return s.nombre; }) };
+    abrir('<h2>¿De qué sobres salió?</h2><div class="suave">' + esc(nombreBonito(m.comercio) || m.tipo) + ' · ' + txt(p.falta, mon) + '. Poné cuánto sacaste de cada sobre; lo que falte sale del disponible.</div>' +
+      '<div id="vs-barra" class="caja" style="margin:10px 0;padding:10px 12px"></div>' +
+      '<div class="caja sinpad">' + sbs.map(function (s, i) {
+        return '<div class="item" style="gap:10px"><span class="cuerpo"><span class="nombre" style="display:block">✉ ' + esc(nomSobre(s.nombre)) + '</span><span class="det" style="display:block">tiene ' + txt(s.saldo, mon) + '</span></span>' +
+          '<input id="vs-' + i + '" data-dinero class="monto" inputmode="decimal" placeholder="0" style="width:120px;text-align:right" oninput="App.vsSuma()" onfocus="App.vsFoco(' + i + ')"></div>';
+      }).join('') + '</div>' +
+      '<div class="acciones"><button class="btn" id="vs-ok" onclick="App.guardarVariosSale()">Guardar</button><button class="btn sec" onclick="App.cerrar()">Cancelar</button></div>');
+    vsSuma();
+  }
+  function vsMontos() { return VS.sobres.map(function (n, i) { var e = $('vs-' + i); return e ? Math.max(0, C.leerNumero(e.value) || 0) : 0; }); }
+  /** Al tocar un sobre vacío: se llena solo con lo que falta (la «última» se completa sola) */
+  function vsFoco(i) {
+    var e = $('vs-' + i); if (!e || String(e.value).trim()) return;
+    var ms = vsMontos(), suma = ms.reduce(function (a, x) { return a + x; }, 0), resto = Math.round((VS.falta - suma) * 100) / 100;
+    if (resto > 0.004 && suma > 0) { e.value = String(resto).replace('.', ','); e.dispatchEvent(new Event('input', { bubbles: true })); vsSuma(); }
+  }
+  function vsSuma() {
+    if (!VS) return;
+    var ms = vsMontos(), suma = Math.round(ms.reduce(function (a, x) { return a + x; }, 0) * 100) / 100, resto = Math.round((VS.falta - suma) * 100) / 100, b = $('vs-barra');
+    if (!b) return;
+    var pct = Math.max(0, Math.min(100, VS.falta ? suma / VS.falta * 100 : 0));
+    b.innerHTML = '<div class="fila chico"><span>De los sobres</span><b>' + txt(suma, VS.mon) + ' de ' + txt(VS.falta, VS.mon) + '</b></div><div class="barra" style="margin:6px 0"><i style="width:' + pct + '%"></i></div>' +
+      (resto < -0.004 ? '<div class="chico rojo">Te pasaste por ' + txt(-resto, VS.mon) + '</div>' : resto > 0.004 ? '<div class="chico suave">' + txt(resto, VS.mon) + ' salen del disponible</div>' : '<div class="chico verde">Listo ✓ todo sale de los sobres</div>');
+    var ok = $('vs-ok'); if (ok) ok.disabled = resto < -0.004 || suma < 0.005;
+  }
+  function guardarVariosSale() {
+    if (!VS) return;
+    var p = SB().pendientes.filter(function (x) { return x.mov.fila === VS.fila; })[0]; if (!p) { cerrar(); return pintar(); }
+    var m = p.mov, ms = vsMontos(), suma = Math.round(ms.reduce(function (a, x) { return a + x; }, 0) * 100) / 100;
+    if (suma < 0.005) return toast('Poné cuánto sacaste de al menos un sobre.');
+    if (suma > p.falta + 0.004) return toast('Te pasaste por ' + txt(suma - p.falta, VS.mon) + '.');
+    var f = new Date(new Date(m.fecha).getTime() - 60000).toISOString(), usar = [];
+    VS.sobres.forEach(function (n, i) {
+      if (ms[i] < 0.005) return;
+      usar.push(filaSobre(C.TIPO_SACAR, n, ms[i], 'Sacado del sobre ' + nomSobre(n) + ' · para ' + descMov(m), f, 'SAC-' + (m.autorizacion || m.fila) + '-v' + i, '', VS.mon));
+    });
+    unirSacadas(p, usar, suma < p.falta - 0.004 ? 'disponible' : null);
+    cerrar(); sbMemo = null; pintar();
+    toast('📤 Sacado de ' + usar.map(function (x) { return nomSobre(x.sobre); }).join(' + ') + (suma < p.falta - 0.004 ? ' · el resto del disponible' : ''), 3000);
+    VS = null;
   }
   /** "No era para este pago": vuelve a la pregunta normal de sobres */
   var sacadasNo = {};
@@ -9646,7 +9703,7 @@ var App = (function () {
   function calcUsarHist(i) { var h = CALC.hist[i]; if (!h) return; CALC.expr = String(h.r).replace('.', ','); CALC.verHist = false; pintarCalc(); }
 
   return {
-    rvSacar: rvSacar, rvDisponible: rvDisponible, rvMetidas: rvMetidas, rvMeter: rvMeter, formSacarMeter: formSacarMeter, smMov: smMov, smBoton: smBoton, guardarSacarMeter: guardarSacarMeter,
+    rvSacar: rvSacar, rvDisponible: rvDisponible, rvMetidas: rvMetidas, formVariosSale: formVariosSale, vsSuma: vsSuma, vsFoco: vsFoco, guardarVariosSale: guardarVariosSale, rvMeter: rvMeter, formSacarMeter: formSacarMeter, smMov: smMov, smBoton: smBoton, guardarSacarMeter: guardarSacarMeter,
     rvIVA: rvIVA, formIVA: formIVA, ivaCambiar: ivaCambiar, formConfirmar: formConfirmar, guardarConfirmar: guardarConfirmar, rvDireccion: rvDireccion,
     rvSobre: rvSobre, rvRepartir: rvRepartir, rvOrigen: rvOrigen, rvCategoria: rvCategoria, rvTodoBien: rvTodoBien, rvRaro: rvRaro, rvCubrir: rvCubrir,
     formOrigenPlata: formOrigenPlata, guardarOrigenPlata: guardarOrigenPlata,
