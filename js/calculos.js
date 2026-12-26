@@ -841,6 +841,11 @@ var Calc = (function () {
   function esAhorro(c) { return !!c && NO_AHORRO.indexOf(c.tipo) < 0; }
   /** Cuenta principal y de dónde sale cada pago. o = { principal, tarjetas, prestamo, fondos } (nombres). */
   /** v2.5.7: nombres de cuenta iguales sin importar mayúsculas, tildes ni espacios */
+  /** v2.33.0 (#99): cómo se compara el nombre de un sobre («SOBRE AGUACATES» = «Aguacates»: sin «sobre», mayúsculas, tildes ni espacios de más) */
+  function claveSobre(n) {
+    var t = String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    return t.replace(/^sobres? (de )?/, '').trim() || t;
+  }
   function normNom(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
   /** Cuenta principal y de dónde sale cada pago. o = { principal, tarjetas, prestamo, fondos, porTarjeta: { tarjeta: cuenta } } (nombres). */
   function origenes(d, pref) {
@@ -1453,7 +1458,7 @@ var Calc = (function () {
   function pct(n, dec) { return n === null || n === undefined ? '—' : (n * 100).toFixed(dec === undefined ? 2 : dec).replace('.', ',') + '%'; }
 
   return {
-    claveMes: claveMes, enMes: enMes, sumarMeses: sumarMeses, mesesCompletos: mesesCompletos, diasEntre: diasEntre,
+    claveSobre: claveSobre, claveMes: claveMes, enMes: enMes, sumarMeses: sumarMeses, mesesCompletos: mesesCompletos, diasEntre: diasEntre,
     proximaFecha: proximaFecha, estadoTasaCero: estadoTasaCero, cuotaEnMes: cuotaEnMes, resumenMes: resumenMes,
     sobres: sobres, dinero: dinero, leerNumero: leerNumero, pct: pct, NO_GASTO: NO_GASTO,
     amortizar: amortizar, cuotaNivelada: cuotaNivelada, planTasaCero: planTasaCero, abonosEnMes: abonosEnMes, tipoAbono: tipoAbono, cuentaTasaCero: cuentaTasaCero,

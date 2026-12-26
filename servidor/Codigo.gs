@@ -1936,6 +1936,9 @@ function guardarSobre_(s) {
       datos['Moneda'] = s.moneda || 'CRC';
       datos['Tipo'] = s.tipo || 'Variable';
       if (!datos['Sobre']) throw new Error('Falta el nombre del sobre.');
+      // v2.33.0 (#99): no crear dos sobres con el mismo nombre
+      var igual = t.filas.filter(function (r) { return Calc.claveSobre(texto_(r['Sobre'])) === Calc.claveSobre(datos['Sobre']); })[0];
+      if (igual) throw new Error('Ya hay un sobre llamado "' + texto_(igual['Sobre']) + '".');
     }
     escribirFila_(t.hoja, fila, t.cols, datos);
     return fila;
@@ -2209,6 +2212,41 @@ function archivarSobre_(fila, si) {
     var o = { 'Archivado': si ? 'Sí' : '' };
     if (si) o['Asignado por mes'] = 0;   // archivado: ya no recibe plata en el reparto
     escribirFila_(t.hoja, fila, t.cols, o);
+    return true;
+  });
+}
+/**
+ * v2.33.0 (#99): elimina un sobre del todo. Solo si nunca se usó: sin saldo inicial y sin filas en Movimientos de sobres
+ * ni en Movimientos (los que tienen historial se archivan). La fila queda vacía (no se corre ninguna otra) y se reusa.
+ */
+function eliminarSobre_(fila, nombre) {
+  return conBloqueo_(function () {
+    nombre = String(nombre || '').trim();
+    var t = leerTabla_('Sobres', 'Sobre');
+    var yo = t.filas.filter(function (r) { return r._fila === fila; })[0];
+    if (!yo || !nombre || texto_(yo['Sobre']) !== nombre) throw new Error('El sobre cambió en la hoja. Recargá los datos.');
+    if (Math.abs(num_(yo['Saldo inicial']) || 0) >= 0.005) throw new Error('Ese sobre tiene saldo inicial. Archivalo mejor.');
+    var gemelo = t.filas.some(function (r) { return r._fila !== fila && texto_(r['Sobre']) === nombre; });
+    if (!gemelo) {
+      ['Movimientos de sobres', 'Movimientos'].forEach(function (x) {
+        if (!libro_().getSheetByName(x)) return;
+        if (leerTabla_(x, 'Fecha').filas.some(function (r) { return texto_(r['Sobre']) === nombre; })) throw new Error('Ese sobre tiene movimientos. Archivalo para no perder el historial.');
+      });
+      var esp = sobresEspeciales_(t.filas.map(function (r) { return texto_(r['Sobre']); }));
+      if (Object.keys(esp).some(function (k) { return esp[k] === nombre; })) throw new Error('Es un sobre especial. Elegí otro en Ajustes → Sobres → Sobres especiales.');
+      // reglas y recurrentes que lo usaban quedan sin sobre
+      [['Reglas', 'Si el comercio contiene'], ['Recurrentes', 'Descripción']].forEach(function (x) {
+        if (!libro_().getSheetByName(x[0])) return;
+        var r = leerTabla_(x[0], x[1]); if (!r.cols['Sobre']) return;
+        r.filas.forEach(function (f) { if (texto_(f['Sobre']) === nombre) r.hoja.getRange(f._fila, r.cols['Sobre']).setValue(''); });
+      });
+    }
+    var o = {}; Object.keys(t.cols).forEach(function (k) { o[k] = ''; });
+    escribirFila_(t.hoja, fila, t.cols, o);
+    if (!gemelo) {
+      var pr = prefs_();
+      if (pr.iconosSobre && pr.iconosSobre[nombre] !== undefined) { delete pr.iconosSobre[nombre]; props_().setProperty('PREFS', JSON.stringify(pr)); marcarAjustes_(); }
+    }
     return true;
   });
 }
@@ -2930,7 +2968,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.32.0';
+var VERSION_APP = '2.33.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -2979,6 +3017,7 @@ var API = {
   guardarRecurrente: function (r) { return guardarRecurrente_(r); },
   eliminarRecurrente: function (f, ctl) { return eliminarRecurrente_(f, ctl); },
   archivarSobre: function (f, si) { return archivarSobre_(f, si); },
+  eliminarSobre: function (f, n) { return eliminarSobre_(f, n); },   // v2.33.0 (#99)
   archivarFondo: function (f, si) { return archivarFondo_(f, si); },
   guardarTipoCambio: function (n) { return guardarTipoCambio_(n); },
   obtenerAjustes: function () { return obtenerAjustes_(); },
@@ -4862,6 +4901,11 @@ var Calc = (function () {
   function esAhorro(c) { return !!c && NO_AHORRO.indexOf(c.tipo) < 0; }
   /** Cuenta principal y de dónde sale cada pago. o = { principal, tarjetas, prestamo, fondos } (nombres). */
   /** v2.5.7: nombres de cuenta iguales sin importar mayúsculas, tildes ni espacios */
+  /** v2.33.0 (#99): cómo se compara el nombre de un sobre («SOBRE AGUACATES» = «Aguacates»: sin «sobre», mayúsculas, tildes ni espacios de más) */
+  function claveSobre(n) {
+    var t = String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    return t.replace(/^sobres? (de )?/, '').trim() || t;
+  }
   function normNom(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
   /** Cuenta principal y de dónde sale cada pago. o = { principal, tarjetas, prestamo, fondos, porTarjeta: { tarjeta: cuenta } } (nombres). */
   function origenes(d, pref) {
@@ -5474,7 +5518,7 @@ var Calc = (function () {
   function pct(n, dec) { return n === null || n === undefined ? '—' : (n * 100).toFixed(dec === undefined ? 2 : dec).replace('.', ',') + '%'; }
 
   return {
-    claveMes: claveMes, enMes: enMes, sumarMeses: sumarMeses, mesesCompletos: mesesCompletos, diasEntre: diasEntre,
+    claveSobre: claveSobre, claveMes: claveMes, enMes: enMes, sumarMeses: sumarMeses, mesesCompletos: mesesCompletos, diasEntre: diasEntre,
     proximaFecha: proximaFecha, estadoTasaCero: estadoTasaCero, cuotaEnMes: cuotaEnMes, resumenMes: resumenMes,
     sobres: sobres, dinero: dinero, leerNumero: leerNumero, pct: pct, NO_GASTO: NO_GASTO,
     amortizar: amortizar, cuotaNivelada: cuotaNivelada, planTasaCero: planTasaCero, abonosEnMes: abonosEnMes, tipoAbono: tipoAbono, cuentaTasaCero: cuentaTasaCero,

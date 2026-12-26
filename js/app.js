@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.32.0';
+  var VERSION_WEB = '2.33.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -3292,7 +3292,7 @@ var App = (function () {
   // ---- un sobre (editar y ver su mes)
   function formSobre(i, soloEditar) {
     if (i === undefined) {
-      return abrir('<h2>Nuevo sobre</h2><label class="campo"><span>Nombre</span><input id="s-nombre" placeholder="Ej. Mascotas"></label>' + campoIcono('') +
+      return abrir('<h2>Nuevo sobre</h2><label class="campo"><span>Nombre</span><input id="s-nombre" placeholder="Ej. Mascotas" oninput="App.avisoSobreIgual()"></label><div id="s-igual"></div>' + campoIcono('') +
         '<div class="dos"><label class="campo"><span>Moneda</span><select id="s-moneda"><option value="CRC">Colones ₡</option><option value="USD">Dólares $</option></select></label>' +
         '<label class="campo"><span>Tipo</span><select id="s-tipo"><option>Variable</option><option>Fijo</option><option>Ahorro</option></select></label></div>' +
         '<label class="campo"><span>Reparto de siempre (por mes)</span><input id="s-monto" data-dinero inputmode="decimal" placeholder="0"></label>' +
@@ -3317,7 +3317,48 @@ var App = (function () {
       // v2.14 (#58f): archivar (solo con saldo en 0)
       '<div class="caja" style="background:var(--fondo);gap:4px;margin-top:4px"><div style="display:flex;align-items:center;gap:10px"><span style="flex:1"><b style="font-size:14px">📦 Archivar</b><span class="suave chico" style="display:block">Deja de salir en el reparto y en las listas. Se puede volver a activar.</span></span>' +
       '<button class="btn sec chico" style="width:auto;padding:8px 14px" id="ms-arch" onclick="App.archivarSobreApp(' + s.fila + ',true)"' + (cero(s.saldo) ? '' : ' disabled') + '>Archivar</button></div>' +
-      (cero(s.saldo) ? '' : '<span class="naranja chico">Para archivarlo, el saldo tiene que estar en ' + din(0, s.moneda) + ' (pasalo a otro sobre primero).</span>') + '</div>');
+      (cero(s.saldo) ? '' : '<span class="naranja chico">Para archivarlo, el saldo tiene que estar en ' + din(0, s.moneda) + ' (pasalo a otro sobre primero).</span>') + '</div>' + cajaEliminarSobre(s));
+  }
+  // ---- v2.33.0 (#99): eliminar un sobre que nunca se usó y avisar si el nombre ya existe
+  function todosSobres() { return (D.sobres || []).concat(D.sobresArch || []); }
+  function sobreIgual(nombre, menosFila) {
+    var k = C.claveSobre(nombre); if (!k) return null;
+    return todosSobres().filter(function (x) { return x.fila !== menosFila && C.claveSobre(x.nombre) === k; })[0] || null;
+  }
+  function textoSobreIgual(x) { return 'Ya tenés un sobre que se llama «' + nomSobre(x.nombre) + '»' + (x.archivado ? ' (archivado: activalo en Mis sobres)' : '') + '. Usá otro nombre.'; }
+  function avisoSobreIgual() {
+    var c = $('s-igual'); if (!c) return;
+    var x = sobreIgual(val('s-nombre'));
+    c.innerHTML = x ? '<div class="naranja chico" style="margin:6px 0 8px">⚠ ' + esc(textoSobreIgual(x)) + '</div>' : '';
+  }
+  /** '' si se puede eliminar; si no, el motivo */
+  function porQueNoEliminar(s) {
+    if (Math.abs(Number(s.saldoInicial) || 0) >= 0.005) return 'Tiene saldo inicial';
+    if (todosSobres().some(function (x) { return x.fila !== s.fila && x.nombre === s.nombre; })) return '';   // repetido exacto: los movimientos son del otro
+    if (s.saldo !== undefined && Math.abs(Number(s.saldo) || 0) >= 0.005) return 'Todavía tiene saldo';
+    if ((D.sobresMov || []).some(function (x) { return x.sobre === s.nombre; }) || (D.movimientos || []).some(function (m) { return m.sobre === s.nombre; })) return 'Ya tiene movimientos';
+    var esp = D.sobreEspecial || {};
+    if (Object.keys(esp).some(function (k) { return esp[k] === s.nombre; })) return 'Es un sobre especial (Ajustes → Sobres → Sobres especiales)';
+    return '';
+  }
+  function cajaEliminarSobre(s) {
+    var no = porQueNoEliminar(s);
+    return '<div class="caja" style="background:var(--fondo);gap:4px;margin-top:8px"><div style="display:flex;align-items:center;gap:10px"><span style="flex:1"><b style="font-size:14px">🗑 Eliminar</b><span class="suave chico" style="display:block">' +
+      (no ? esc(no) + ': no se puede eliminar, solo archivar, para no perder el historial.' : 'Nunca se usó, así que se puede borrar del todo. No se puede deshacer.') + '</span></span>' +
+      '<button class="btn sec peligro chico" style="width:auto;padding:8px 14px" id="ms-elim-' + s.fila + '" onclick="App.eliminarSobreApp(' + s.fila + ',this)"' + (no ? ' disabled' : '') + '>Eliminar</button></div></div>';
+  }
+  function eliminarSobreApp(fila, b) {
+    var s = SB().lista.filter(function (x) { return x.fila === fila; })[0] || (D.sobresArch || []).filter(function (x) { return x.fila === fila; })[0];
+    if (!s) return;
+    var no = porQueNoEliminar(s); if (no) return toast(no + ': archivalo mejor.', 4000);
+    if (cola.length) { enviarCola(); return toast('Hay cambios mandándose a Google. Probá en un momentito.', 4000); }
+    if (b && b.dataset.seguro !== '1') { b.dataset.seguro = '1'; b.textContent = '¿Seguro?'; return; }
+    srv('eliminarSobre', [fila, s.nombre], function () {
+      D.sobres = (D.sobres || []).filter(function (x) { return x.fila !== fila; }); D.sobresArch = (D.sobresArch || []).filter(function (x) { return x.fila !== fila; });
+      sbMemo = null; guardarCache(JSON.stringify(D));
+      if (SOB && SOB.nombre === s.nombre && !todosSobres().some(function (x) { return x.nombre === s.nombre; })) { SOB = { nombre: '', f: 'mes', vista: [] }; if (pantalla === 'sobre') pantalla = 'sobres'; }
+      pintar(); formMisSobres(MSF.arch); toast('🗑 ' + nomSobre(s.nombre) + ' eliminado', 3000); cargar();
+    }, b);
   }
   function guardarSob(fila, asignadoFijo) {
     var monto = asignadoFijo !== null && asignadoFijo !== undefined ? asignadoFijo : (String(val('s-monto')).trim() === '' ? 0 : C.leerNumero(val('s-monto')));   // v2.24.0 (#79): vacío = 0
@@ -3326,12 +3367,13 @@ var App = (function () {
     var s = fila ? { fila: fila, asignado: monto, saldoInicial: saldo, meta: meta || '', tipo: val('s-tipo') }
       : { nombre: val('s-nombre').trim(), moneda: val('s-moneda'), tipo: val('s-tipo'), asignado: monto, saldoInicial: saldo };
     if (!fila && !s.nombre) return toast('Falta el nombre del sobre.');
+    if (!fila && sobreIgual(s.nombre)) { avisoSobreIgual(); return toast(textoSobreIgual(sobreIgual(s.nombre)), 5000); }   // v2.33.0 (#99)
     // v2.25.0 (#83): nombre nuevo e ícono elegido
     var viejo = $('s-nom-ed') ? $('s-nom-ed').getAttribute('data-viejo') : null, nuevo = $('s-nom-ed') ? val('s-nom-ed').trim() : null;
     if (fila && $('s-nom-ed')) {
       if (!nuevo) return toast('Falta el nombre del sobre.');
       if (nuevo !== viejo) {
-        if (SB().lista.concat(D.sobresArch || []).some(function (x) { return x.nombre === nuevo; })) return toast('Ya hay un sobre con ese nombre.');
+        if (sobreIgual(nuevo, fila)) return toast(textoSobreIgual(sobreIgual(nuevo, fila)), 5000);   // v2.33.0 (#99)
         s.renombrar = { de: viejo, a: nuevo };
       }
     }
@@ -6313,11 +6355,12 @@ var App = (function () {
   function formMisSobres(arch) {
     if (arch !== undefined) MSF.arch = !!arch;
     var act = SB().lista, ar = D.sobresArch || [];
-    abrir('<h2>✉ Mis sobres</h2><div class="suave">Tocá un sobre para cambiar su saldo inicial, reparto o meta. Los que ya no usás se archivan (con saldo en ₡0).</div>' +
+    abrir('<h2>✉ Mis sobres</h2><div class="suave">Tocá un sobre para cambiar su saldo inicial, reparto o meta. Los que ya no usás se archivan (con saldo en ₡0); los que nunca se usaron se pueden eliminar.</div>' +
       '<div class="chips" style="margin-top:10px">' + chipRev('Activos · ' + act.length, 'App.formMisSobres(false)', !MSF.arch) + chipRev('Archivados · ' + ar.length, 'App.formMisSobres(true)', MSF.arch) + '</div>' +
       (MSF.arch ? (ar.length ? '<div class="caja sinpad" style="margin-top:10px">' + ar.map(function (s) {
         return '<div class="cl-fila off"><span class="ico-cat" style="width:34px;height:34px;font-size:16px;background:var(--linea);flex-shrink:0">' + iconoSobre(s.nombre) + '</span><span class="cl-nom" style="cursor:default"><b>' + esc(nomSobre(s.nombre)) + '</b><span class="suave chico">archivado · saldo ' + din(0, s.moneda) + '</span></span>' +
-          '<button class="btn sec chico" style="width:auto;padding:8px 12px" id="ms-ar-' + s.fila + '" onclick="App.archivarSobreApp(' + s.fila + ',false)">Activar</button></div>';
+          '<button class="btn sec chico" style="width:auto;padding:8px 12px" id="ms-ar-' + s.fila + '" onclick="App.archivarSobreApp(' + s.fila + ',false)">Activar</button>' +
+          (porQueNoEliminar(s) ? '' : '<button class="btn sec peligro chico" style="width:auto;padding:8px 12px" aria-label="Eliminar" onclick="App.eliminarSobreApp(' + s.fila + ',this)">🗑</button>') + '</div>';
       }).join('') + '</div>' : '<div class="caja vacio" style="margin-top:10px">Ninguno archivado.</div>')
         : '<div class="caja sinpad" style="margin-top:10px">' + act.map(function (s, i) {
           return '<div class="cl-fila"><span class="ico-cat" style="width:34px;height:34px;font-size:16px;background:var(--linea);flex-shrink:0">' + iconoSobre(s.nombre) + '</span>' +
@@ -6709,7 +6752,7 @@ var App = (function () {
   }
 
   // ==================================================================== v2.5
-  var SERVIDOR_MIN = '2.31.0';
+  var SERVIDOR_MIN = '2.33.0';
   function cmpVer(a, b) { var x = String(a || '0').split('.').map(Number), y = String(b || '0').split('.').map(Number); for (var i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); } return 0; }
   function PREFS() { return (AJ && AJ.prefs) || (D && D.ajustes && D.ajustes.prefs) || leerJSONSeguro('mf-prefs') || {}; }
   C.usarPrefs(PREFS);   // v2.28.1 (#92): la deuda de las tarjetas lee la foto del día de aquí
@@ -9723,7 +9766,7 @@ var App = (function () {
     verNuevas: verNuevas, cerrarNuevas: cerrarNuevas,
     formBancos: formBancos, formBanco: formBanco, guardarBancoApp: guardarBancoApp, bancoActivo: bancoActivo, quitarBancoApp: quitarBancoApp,
     formRecurrentes: formRecurrentes, formRecurrente: formRecurrente, guardarRecurrenteApp: guardarRecurrenteApp, recurrenteActivo: recurrenteActivo, borrarRecurrenteApp: borrarRecurrenteApp,
-    formMisSobres: formMisSobres, archivarSobreApp: archivarSobreApp, archivarFondoApp: archivarFondoApp,
+    formMisSobres: formMisSobres, archivarSobreApp: archivarSobreApp, eliminarSobreApp: eliminarSobreApp, avisoSobreIgual: avisoSobreIgual, archivarFondoApp: archivarFondoApp,
     formTipoCambio: formTipoCambio, guardarTipoCambioApp: guardarTipoCambioApp, formConexionGoogle: formConexionGoogle,
     tema: setTema, temaAuto: setTemaAuto, letra: setLetra, alternarTema: alternarTema, privado: setPrivado,
     formRapido: formRapido, rapTecla: rapTecla, rapTipo: rapTipo, rapMoneda: rapMoneda, rapCuenta: rapCuenta, rapFrecuente: rapFrecuente, rapDetalles: rapDetalles, rapGuardar: rapGuardar, rapPegar: rapPegar,
