@@ -1107,7 +1107,7 @@ function datosPrestamo_() {
 // ---------------------------------------------------------------------
 function conBloqueo_(fn) {
   var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  if (!lock.tryLock(45000)) throw new Error('El servidor está ocupado revisando correos (candado). Probá en un minuto.');   // v2.35.0: antes 20 s
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
@@ -2968,7 +2968,7 @@ function tbpDelMes_(d) {
  * activado, api() no responde nada sin una sesión válida.
  */
 
-var VERSION_APP = '2.34.0';
+var VERSION_APP = '2.35.0';
 var MINUTOS_SESION = 12 * 60;      // una sesión con PIN dura hasta 12 horas
 var INTENTOS_MAX = 5;               // después de 5 intentos fallidos, espera 5 minutos
 
@@ -3089,7 +3089,7 @@ function doPost(e) {
       else {
         try { r = { ok: true, resultado: api(d.sesion, d.accion, d.args) }; }
         catch (e1) { r = { ok: false, error: String(e1 && e1.message ? e1.message : e1) }; }
-        if (cacheId && !/PIN_REQUERIDO|CLAVE_INVALIDA/.test(r.error || '')) { try { cacheId.put('idem_' + d.id, JSON.stringify(r), 21600); } catch (e2) { /* muy grande: no se guarda */ } }
+        if (cacheId && !/PIN_REQUERIDO|CLAVE_INVALIDA|candado|\block\b|bloqueo|ocupado|timed? ?out|tiempo de espera/i.test(r.error || '')) { try { cacheId.put('idem_' + d.id, JSON.stringify(r), 21600); } catch (e2) { /* muy grande: no se guarda */ } }
       }
     }
   } catch (err) {

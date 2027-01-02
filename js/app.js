@@ -13,7 +13,7 @@ var App = (function () {
   var AJ = null;                      // ajustes del servidor
   var ocultoDesde = null;
   var MINUTOS_BLOQUEO = 5;
-  var VERSION_WEB = '2.34.0';
+  var VERSION_WEB = '2.35.0';
 
   function guardado(clave, def, donde) { try { var v = (donde || localStorage).getItem(clave); return v === null ? def : v; } catch (e) { return def; } }
   function guardar(clave, v, donde) { try { if (v === null) (donde || localStorage).removeItem(clave); else (donde || localStorage).setItem(clave, v); } catch (e) {} }
@@ -152,6 +152,10 @@ var App = (function () {
   // ------------------------------------------------------------ LOCAL PRIMERO (v1.9)
   // Lo de todos los días se aplica al instante en el teléfono y se manda a Google por detrás, en orden y con reintentos.
   var cola = leerJSONSeguro('mf-cola') || [];
+  // v2.35.0 (#101): lo que Google rechazó no se pierde: queda acá con el motivo, para reintentar o descartar
+  var rechazados = leerJSONSeguro('mf-rechazados') || [];
+  var ERROR_PASAJERO = /candado|\block\b|bloqueo|ocupado|timed? ?out|tiempo de espera|Respuesta inesperada|service error|unavailable|server error|error del servidor|too many|try again/i;
+  function guardarRechazados() { guardar('mf-rechazados', rechazados.length ? JSON.stringify(rechazados) : null); }
   var envios = 0, enviando = false, ultimoErrorCola = guardado('mf-cola-error', '');
   function movF(f) { return D.movimientos.filter(function (x) { return x.fila === f; })[0]; }
   /** v2.23.0: la compra y las cuotas de una tasa cero (igual que movsDeTasaCero_ del servidor) */
@@ -319,9 +323,16 @@ var App = (function () {
       if (e && e.red) { fallosRed++; siguienteIntento = Date.now() + Math.min(600000, 30000 * Math.pow(2, fallosRed - 1)); ultimoErrorCola = msg; guardar('mf-cola-error', msg); actualizarBadges(); return; }
       if (msg.indexOf('PIN_REQUERIDO') >= 0) { token = null; guardar('mf-ses', null, sessionStorage); bloquear(); return; }
       if (msg.indexOf('CLAVE_INVALIDA') >= 0) { mostrarConexion('La clave ya no es válida. Escribí la clave actual.'); return; }
-      // Google lo rechazó: se quita de la cola y la recarga lo deshace en la pantalla
+      // v2.35.0 (#101): servidor ocupado (leyendo correos) o falla pasajera de Google: se queda en la cola y se intenta solo otra vez
+      if (ERROR_PASAJERO.test(msg) && (it.intentos = (it.intentos || 0) + 1) <= 12) {
+        if (/candado|\block\b|bloqueo|ocupado/i.test(msg)) it.id = grupoNuevo();   // no alcanzó a hacer nada: id nuevo, para que el servidor no repita el error que recuerda
+        siguienteIntento = Date.now() + 15000; ultimoErrorCola = 'Google está ocupado. Lo mando de nuevo en unos segundos.'; guardar('mf-cola-error', ultimoErrorCola); guardarCola();
+        setTimeout(enviarCola, 15500); return;
+      }
+      // Google lo rechazó: sale de la cola (la recarga lo deshace en la pantalla) y queda en «No se guardaron» para reintentar
       cola.shift(); guardarCola(); envios++;
-      toast('⚠️ No se guardó «' + it.desc + '»: ' + msg.replace(/ Recarg.*$/, '') + ' Se deshizo.', 8000);
+      rechazados.unshift({ id: it.id, accion: it.accion, args: it.args, desc: it.desc, cuando: Date.now(), error: msg.replace(/ Recarg.*$/, '') }); rechazados = rechazados.slice(0, 20); guardarRechazados();
+      toast('⚠️ No se guardó «' + it.desc + '»: ' + msg.replace(/ Recarg.*$/, '') + ' Quedó en Inicio para reintentar.', 8000);
       if (cola.length) enviarCola(); else cargar();
     });
   }
@@ -333,14 +344,29 @@ var App = (function () {
     document.querySelectorAll('.badge-cola').forEach(function (b) { b.textContent = cola.length; b.hidden = !cola.length; });
     var lista = $('cola-lista'); if (lista && $('velo').classList.contains('abierto')) formCola();
   }
-  function hace(t) { var s = Math.round((Date.now() - t) / 1000); return s < 60 ? 'hace un momento' : s < 3600 ? 'hace ' + Math.round(s / 60) + ' min' : 'hace ' + Math.round(s / 3600) + ' h'; }
+  function reintentarRechazado(id) {
+    var x = rechazados.filter(function (y) { return y.id === id; })[0]; if (!x) return;
+    rechazados = rechazados.filter(function (y) { return y.id !== id; }); guardarRechazados();
+    siguienteIntento = 0; encolar(x.accion, x.args, x.desc); hecho('Mandando de nuevo: ' + x.desc);
+  }
+  function descartarRechazado(id, b) {
+    if (!b.dataset.ok) { b.dataset.ok = '1'; b.textContent = '¿Seguro?'; return; }
+    rechazados = rechazados.filter(function (y) { return y.id !== id; }); guardarRechazados(); formCola(); if (D) pintar();
+  }
+  function listaRechazados() {
+    return rechazados.length ? '<h3 style="margin:14px 0 6px">⚠️ No se guardaron</h3><div class="caja" style="gap:12px;background:var(--fondo)">' + rechazados.map(function (x) {
+      return '<div><b>' + esc(x.desc || x.accion) + '</b><div class="suave chico">' + hace(x.cuando) + ' · ' + esc(x.error) + '</div>' +
+        '<div style="display:flex;gap:8px;margin-top:8px"><button class="chip on" onclick="App.reintentarRechazado(\'' + x.id + '\')">Reintentar</button><button class="chip" onclick="App.descartarRechazado(\'' + x.id + '\',this)">Descartar</button></div></div>';
+    }).join('') + '</div>' : '';
+  }
   function formCola() {
-    abrir('<h2>' + (cola.length ? 'Por enviar a Google (' + cola.length + ')' : 'Todo está en Google ✓') + '</h2>' +
+    abrir('<h2>' + (cola.length ? 'Por enviar a Google (' + cola.length + ')' : rechazados.length ? 'Cambios sin guardar' : 'Todo está en Google ✓') + '</h2>' +
       '<div class="suave chico" id="cola-lista">' + (cola.length ? 'Ya están aplicados en el teléfono. Se envían solos cuando haya internet.' : 'No queda nada pendiente.') + '</div>' +
       (cola.length ? '<div class="caja sinpad" style="margin-top:10px;background:var(--fondo)">' + cola.map(function (it) {
         return '<div class="item" style="cursor:default"><span class="cuerpo"><span class="nombre" style="display:block">' + esc(it.desc || it.accion) + '</span><span class="det" style="display:block">' + hace(it.creado) + '</span></span>' +
           '<button class="chip" onclick="App.quitarDeCola(\'' + it.id + '\', this)">Quitar</button></div>';
       }).join('') + '</div>' + (ultimoErrorCola ? '<div class="suave chico" style="margin-top:8px">⚠️ Último intento: ' + esc(ultimoErrorCola) + '</div>' : '') : '') +
+      listaRechazados() +
       '<div class="acciones">' + (cola.length ? '<button class="btn" onclick="App.reintentarCola()">Reintentar ahora</button>' : '') + '<button class="btn sec" onclick="App.cerrar()">Cerrar</button></div>');
   }
   /** Cierra el formulario y muestra el resultado al instante (lo de la cola ya está aplicado). */
@@ -678,6 +704,7 @@ var App = (function () {
     var linea = function (icono, texto, accion, alerta) {
       return '<button class="linea-aviso' + (alerta ? ' alerta' : '') + '" onclick="' + accion + '"><span class="li-ic">' + icono + '</span><span class="li-t">' + texto + '</span><span class="enlace">Ver ›</span></button>';
     };
+    if (rechazados.length) h = linea('⚠️', '<b>' + rechazados.length + '</b> ' + (rechazados.length > 1 ? 'cambios no se guardaron' : 'cambio no se guardó') + ' · tocá para reintentar', 'App.formCola()', true) + h;
     // v2.6.0: "sin categoría" y "por asignar" ahora están en la tarjeta «Para revisar» de arriba
     if (D.fondos) { var f = FD().pendientes.length; if (f) h += linea('📈', '<b>' + f + '</b> ' + (f > 1 ? 'inversiones' : 'inversión') + ' sin subcuenta', "App.ir('fondos')"); }
     return h ? '<div class="ancho avisos">' + h + '</div>' : '';
@@ -1593,7 +1620,7 @@ var App = (function () {
     $('p-calculadora').innerHTML = h;
   }
 
-  function calcular() { leerFormCalc(); if (parametrosCalc(false)) { calcVista = 'resultado'; window.scrollTo(0, 0); pintar(); } }
+  function calcularPrestamo() { leerFormCalc(); if (parametrosCalc(false)) { calcVista = 'resultado'; window.scrollTo(0, 0); pintar(); } }
   function verDatos() { calcVista = 'datos'; window.scrollTo(0, 0); pintar(); }
   function verYSi() { calcVista = 'ysi'; window.scrollTo(0, 0); pintar(); }
 
@@ -3151,6 +3178,7 @@ var App = (function () {
       rep.filas.forEach(function (f) { f.monto = Math.round((ant.por[f.nombre] || 0) * 100) / 100; });
       rep.siempre = rep.filas.reduce(function (a, f) { return a + f.monto; }, 0);
     }
+    rep.filas.forEach(function (f) { var s = D.sobres.filter(function (x) { return x.nombre === f.nombre; })[0]; f.base = f.nombre === rep.ajuste ? (s ? Number(s.asignado) || 0 : 0) : f.monto; });
     ir('reparto');
   }
   function repSuma() { return rep.filas.reduce(function (a, f) { return a + (Number(f.monto) || 0); }, 0); }
@@ -3167,7 +3195,10 @@ var App = (function () {
     h += '<div class="hero"><span class="et" style="font-size:13px;font-weight:600">Entró</span><div class="grande">' + din(rep.monto, mon) + '</div>' +
       '<div class="fila" style="font-size:13px"><span class="et" style="font-size:13px">' + (rep.salario ? 'Tu reparto del salario anterior (' + fechaCorta(rep.salario) + ')' : 'Tu reparto de siempre') + '</span><b>' + din(rep.siempre, mon) + '</b></div>' +
       '<div class="fila" style="font-size:13px"><span class="et" style="font-size:13px">Diferencia' + (rep.ajuste ? ' → ' + esc(rep.ajuste) : '') + '</span><b style="color:var(--acento)">' + (dif >= 0 ? '+' : '−') + din(Math.abs(dif), mon) + '</b></div></div>';
-    h += '<label class="campo compacto" style="margin-top:0"><span>Sobre de ajuste (recibe o cubre la diferencia)</span><select onchange="App.repAjuste(this.value)"><option value="">— Ninguno —</option>' +
+    var menos = dif < -0.01;   // v2.35.0 (#101): entró menos → elegir de dónde se rebaja
+    if (menos) h += '<div class="aviso-sal" id="rep-menos"><b>Entró ' + txt(-dif, mon) + ' menos</b><div class="suave chico">Elegí abajo de cuál sobre rebajarlo, o bajá un poco a todos.</div>' +
+      '<button class="btn sec" style="margin-top:10px" onclick="App.repParejo()">' + (rep.parejo ? '✓ ' : '') + 'Bajar parejo entre todos</button></div>';
+    h += '<label class="campo compacto" style="margin-top:0"><span>' + (menos ? '¿De cuál sobre rebajo la diferencia?' : 'Sobre de ajuste (recibe o cubre la diferencia)') + '</span><select onchange="App.repAjuste(this.value)"><option value="">— Ninguno —</option>' +
       rep.filas.map(function (f) { return '<option' + (f.nombre === rep.ajuste ? ' selected' : '') + '>' + esc(f.nombre) + '</option>'; }).join('') + '</select></label>';
     h += '<div class="caja" style="gap:0">' + rep.filas.map(function (f, i) {
       var aj = f.nombre === rep.ajuste;
@@ -3181,9 +3212,17 @@ var App = (function () {
       '<button class="btn" id="rep-ok" onclick="App.guardarRepartoMov()">Repartir</button>';
     $('p-reparto').innerHTML = h;
   }
-  function repCero() { rep.filas.forEach(function (f) { f.monto = 0; }); rep.ajuste = null; pintar(); }
+  function repCero() { rep.filas.forEach(function (f) { f.monto = f.base = 0; }); rep.ajuste = null; rep.parejo = false; pintar(); }
+  /** v2.35.0 (#101): todos los sobres bajan en la misma proporción; los céntimos que sobran van al más grande */
+  function repParejo() {
+    var t = rep.filas.reduce(function (a, f) { return a + (Number(f.base) || 0); }, 0); if (!(t > 0)) return toast('Poné primero los montos de los sobres.');
+    rep.ajuste = null; rep.parejo = true;
+    rep.filas.forEach(function (f) { f.monto = Math.round((Number(f.base) || 0) * rep.monto / t); });
+    var g = rep.filas.reduce(function (a, f) { return f.monto > a.monto ? f : a; }, rep.filas[0]);
+    g.monto = Math.round((g.monto + rep.monto - repSuma()) * 100) / 100; pintar();
+  }
   function repCambio(i, v) {
-    rep.filas[i].monto = C.leerNumero(v) || 0;
+    rep.filas[i].monto = rep.filas[i].base = C.leerNumero(v) || 0; rep.parejo = false;
     repRecalcular();
     var aj = rep.filas.map(function (f) { return f.nombre; }).indexOf(rep.ajuste);
     if (aj >= 0) { var inp = document.querySelectorAll('#p-reparto .fila-rep input')[aj]; if (inp) inp.value = formatoMonto(String(rep.filas[aj].monto).replace('.', ',')); }
@@ -3191,15 +3230,15 @@ var App = (function () {
     if (e) { e.textContent = txt(falta, rep.moneda) + (ok ? ' ✓' : ''); e.style.color = ok ? 'var(--positivo)' : 'var(--acento)'; }
   }
   function repAjuste(n) {
-    var r = C.reparto(D, rep.monto, rep.moneda, n || '__ninguno__');
-    rep.ajuste = n || null;
-    rep.filas.forEach(function (f) { var x = r.filas.filter(function (y) { return y.nombre === f.nombre; })[0]; if (x && f.nombre === rep.ajuste) f.monto = x.monto; });
+    rep.ajuste = n || null; rep.parejo = false;
+    rep.filas.forEach(function (f) { f.monto = Number(f.base) || 0; });   // v2.35.0: al cambiar de sobre, el anterior vuelve a su monto
     repRecalcular(); pintar();
   }
   function guardarRepartoMov() {
     var m = movPorFila(rep.fila), falta = rep.monto - repSuma();
     if (Math.abs(falta) >= 0.01) return toast(falta > 0 ? 'Todavía quedan ' + txt(falta, rep.moneda) + ' por repartir.' : 'Repartiste ' + txt(-falta, rep.moneda) + ' de más.');
-    if (rep.filas.some(function (f) { return f.monto < 0; })) return toast('Un sobre quedó en negativo. Bajá otro monto.');
+    var neg = rep.filas.filter(function (f) { return f.monto < 0; })[0];
+    if (neg) return toast('A «' + nomSobre(neg.nombre) + '» no le alcanza para cubrir la diferencia. Elegí otro sobre, bajá otro monto o usá «Bajar parejo».', 5000);
     var g = grupoNuevo();
     var lista = rep.filas.filter(function (f) { return f.monto > 0; }).map(function (f) {
       return { fecha: fechaSobre(m), sobre: f.nombre, monto: f.monto, tipo: 'Reparto', movimiento: rep.fila, grupo: g, nota: m.comercio || '' };
@@ -4157,7 +4196,7 @@ var App = (function () {
     var cont = $('f-reparto'); if (!cont) return;
     var cuenta = val('f-cuenta'), mon = val('f-moneda') || 'CRC';
     if (val('f-tipo') !== 'Pago de tarjeta' || !cuenta) { cont.innerHTML = ''; repMv.items = []; repMv.cuenta = null; return; }
-    if (rehacer !== 1 && repMv.cuenta === cuenta + '|' + mon && repMv.items.length) return repSuma();
+    if (rehacer !== 1 && repMv.cuenta === cuenta + '|' + mon && repMv.items.length) return repSumaTC();
     repMv.cuenta = cuenta + '|' + mon;
     var fecha = desdeInput(val('f-fecha'), true); fecha = fecha ? new Date(fecha) : new Date();
     var items = [], hayLig = false;
@@ -4181,13 +4220,13 @@ var App = (function () {
           '<div class="suave chico">cuota ' + esc(txt(x.cuota, x.moneda)) + ' <span id="rp-n-' + i + '"></span></div></div>' +
           '<input id="rp-' + i + '" data-dinero class="monto" inputmode="decimal" style="width:110px;text-align:right" value="' + esc(r2(x.monto)) + '" oninput="App.repSuma()"></div>';
       }).join('') + '<div id="rp-sum" style="margin-top:6px"></div></div></div>';
-    repSuma();
+    repSumaTC();
   }
-  function repOn(v) { repMv.on = v; $('rp-cuerpo').hidden = !v; repSuma(); }
+  function repOn(v) { repMv.on = v; $('rp-cuerpo').hidden = !v; repSumaTC(); }
   function repLeer() {
     return repMv.items.map(function (x, i) { var el = $('rp-' + i); return { compra: x.compra, tarjeta: x.tarjeta, monto: el ? (C.leerNumero(el.value) || 0) : 0 }; });
   }
-  function repSuma() {
+  function repSumaTC() {   // v2.35.0 (#101): antes se llamaba igual que la de Repartir y la tapaba
     if (!$('rp-sum') || !repMv.items.length) return;
     formatearMontos();
     var lista = repLeer(), tot = 0, mon = val('f-moneda') || 'CRC';
@@ -5747,6 +5786,7 @@ var App = (function () {
   function problemasApp() {
     var ult = AJ.ultimaRevision ? Number(AJ.ultimaRevision) + 10 * 60000 : null, r = [];
     if (cola.length && ultimoErrorCola) r.push({ t: cola.length + ' cambio' + (cola.length === 1 ? '' : 's') + ' sin enviar', d: 'Se mandan solos al volver el internet. Último intento: ' + ultimoErrorCola });
+    if (rechazados.length) r.push({ t: rechazados.length + (rechazados.length === 1 ? ' cambio no se guardó' : ' cambios no se guardaron'), d: 'Tocá «Cambios por enviar» para ver el motivo y reintentar.' });
     if (ult === null || Date.now() - ult > 48 * 3600000) r.push({ t: 'Los correos no se revisan solos hace rato', d: 'Tocá «Correos revisados» para revisarlos ahora.' });
     if (cmpVer(AJ.version || '0', SERVIDOR_MIN) < 0) r.push({ t: 'El servidor tiene una versión vieja', d: 'Tocá Actualizaciones → Buscar actualizaciones.' });
     return r;
@@ -5756,7 +5796,7 @@ var App = (function () {
     var rev = ult ? (horas < 1 ? 'hace ' + Math.max(1, Math.round(horas * 60)) + ' min' : horas < 48 ? 'hace ' + Math.round(horas) + ' h' : fechaCorta(ult.toISOString())) : 'todavía no';
     var fila = function (a, b, accion) { return '<' + (accion ? 'button onclick="' + accion + '"' : 'div') + ' class="est-fila"><span class="suave">' + a + '</span><b>' + b + '</b></' + (accion ? 'button' : 'div') + '>'; };
     return grupo('es', '📊', pr.length ? '#FF8A3D' : '#3DD68C', 'Estado de la app', pr.length ? esc(pr[0].t) + (pr.length > 1 ? ' · y ' + (pr.length - 1) + ' más' : '') : (cola.length ? cola.length + ' por enviar' : 'Todo enviado') + ' · correos ' + rev,
-      '<div class="estado">' + fila('Cambios por enviar', cola.length ? cola.length + ' ›' : '0 ✓', 'App.formCola()') + fila('Correos revisados', rev + ' ↻', 'App.revisarCorreos()') +
+      '<div class="estado">' + fila('Cambios por enviar', cola.length || rechazados.length ? (cola.length + rechazados.length) + ' ›' : '0 ✓', 'App.formCola()') + fila('Correos revisados', rev + ' ↻', 'App.revisarCorreos()') +
       fila('Servidor', esc(AJ.version) + (cmpVer(AJ.version || '0', SERVIDOR_MIN) < 0 ? ' ⚠' : ' ✓')) + fila('Tipo de cambio', txt(D.tipoCambio, 'CRC', true) + ' ›', 'App.formTipoCambio()') +
       pr.map(function (p) { return '<div class="est-aviso">⚠️ <b>' + esc(p.t) + '.</b> ' + esc(p.d) + '</div>'; }).join('') + '</div>',
       pr.length ? '<span class="pill alerta">● Revisar</span>' : '<span class="pill ok">● Todo bien</span>');
@@ -6144,7 +6184,6 @@ var App = (function () {
     });
   }
   function cambiarConexion() { protegerConexion(function () { mostrarConexion(''); }); }
-  function urlCorta(u) { return String(u || '').replace(/^https:\/\/script\.google\.com\/macros\/s\/(.{6}).*(.{6})\/exec$/, '…$1…$2/exec'); }
   function mostrarDatosCx() {
     pedirPinSeguro('Mostrar la URL y la clave', function () {
       var c = conexion(); $('cx-url').value = c.url; $('cx-clave').value = c.clave; $('cx-clave').type = 'text';
@@ -6539,7 +6578,6 @@ var App = (function () {
     storageBucket: 'mis-finanzas-516512.firebasestorage.app', messagingSenderId: '236494239035', appId: '1:236494239035:web:2c984f02dfb75ff840f31e' };
   var FB_VAPID = 'BOM4d2xJYlXkMFuAV6ndgGSv_kOnWR5i4ikW3yrhhT1BiRjQUfVTN0F7Tclebo-3nhnyQM80_1irsvBQZHvBTlY';
   var FB_SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
-  function cargarScript(src) { return new Promise(function (ok, mal) { var s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = function () { mal(new Error('No se pudo cargar Firebase (¿sin internet?).')); }; document.head.appendChild(s); }); }
   function fbMensajeria() {
     if (window.firebase && window.firebase.messaging) return Promise.resolve(window.firebase.messaging());
     return cargarScript(FB_SDK + 'firebase-app-compat.js').then(function () { return cargarScript(FB_SDK + 'firebase-messaging-compat.js'); })
@@ -6902,7 +6940,7 @@ var App = (function () {
     encolar('guardarMovimiento', [m], 'Salario · ' + txt(monto, m.moneda));
     guardar('mf-sal-reparto', m.autorizacion);
     if (otro) cerrar();
-    pintar(); toast('💰 Salario anotado. En unos segundos se abre el reparto.', 4000);
+    pintar(); toast('💰 Salario anotado. El reparto se abre solo apenas Google lo guarde.', 4000);
   }
   function intentarRepartoSalario() {
     var aut = guardado('mf-sal-reparto', ''); if (!aut || !D) return;
@@ -9770,7 +9808,7 @@ var App = (function () {
     menuLista: menuLista, guardarMenuLista: guardarMenuLista, borrarLista: borrarLista, formTerminar: formTerminar, terminarCompra: terminarCompra, editarInicio: editarInicio, abrirPlan: abrirPlan, planPreset: planPreset, planMarcar: planMarcar, planSobre: planSobre, planSugerir: planSugerir, planTodo: planTodo, formPagarPlan: formPagarPlan, copiarMontoPlan: copiarMontoPlan, yaPague: yaPague, guardarPlan: guardarPlan, usarPlan: usarPlan, noPlan: noPlan, salirSel: salirSel, copiarSel: copiarSel, asignarSel: asignarSel, guardarAsignarSel: guardarAsignarSel, iniMover: iniMover, agregarAcceso: agregarAcceso, iniQuitar: iniQuitar, iniTam: iniTam, iniListo: iniListo, iniAgregarW: iniAgregarW, iniActivar: iniActivar, iniFabrica: iniFabrica, iniAgregarA: iniAgregarA, iniQuitarAcceso: iniQuitarAcceso, reemplazarAcceso: reemplazarAcceso, mostrarDatosCx: mostrarDatosCx, cerrarCapaSegura: cerrarCapaSegura, verificarPinSeguro: verificarPinSeguro, huellaSegura: huellaSegura,
     volver: volver, abrirItem: abrirItem, presionar: presionar, soltar: soltar, cancelarPresion: cancelarPresion,
     formAccesos: formAccesos, guardarAccesos: guardarAccesos, exportarCSV: exportarCSV,
-    calcSet: calcSet, calcular: calcular, verDatos: verDatos, verYSi: verYSi,
+    calcSet: calcSet, calcular: calcularPrestamo, verDatos: verDatos, verYSi: verYSi,
     calcVer: function (v) { leerFormAbono(); calcVista = v; window.scrollTo(0, 0); pintar(); },
     usarCasa: function () { if (pantalla !== 'calculadora') ir('calculadora'); usarCasa(); },
     guardarSim: guardarSim, cargarSim: cargarSim, borrarSim: borrarSim, compartirPDF: compartirPDF,
@@ -9780,7 +9818,7 @@ var App = (function () {
     repGuardarCheck: function (v) { rep.guardar = v; }, formMover: formMover, guardarMover: guardarMover,
     limpiarSel: function (n, v) { limpiar.sel[n] = v; pintar(); }, limpiarDestino: function (n) { limpiar.destino = n; pintar(); },
     guardarLimpiar: guardarLimpiar, deshacerSobres: deshacerSobres, elegir: elegir, buscarElegir: buscarElegir, cerrarElegir: cerrarElegir, p2Marcar: p2Marcar, p2Sobre: p2Sobre, p2Sugerir: p2Sugerir, p2Manual: p2Manual, formSobresDesde: formSobresDesde, guardarSobresDesde: guardarSobresDesde, formSobresEspeciales: formSobresEspeciales, guardarSobresEspeciales: guardarSobresEspeciales,
-    formCola: formCola, quitarDeCola: function (id, b) {
+    formCola: formCola, reintentarRechazado: reintentarRechazado, descartarRechazado: descartarRechazado, repParejo: repParejo, quitarDeCola: function (id, b) {
       if (!b.dataset.ok) { b.dataset.ok = '1'; b.textContent = '¿Seguro? Tocá otra vez'; return; }
       cola = cola.filter(function (x) { return x.id !== id; }); guardarCola(); toast('Quitado. Si ya estaba en la hoja, queda como está.'); cargar(); formCola();
     }, reintentarCola: function () { ultimoErrorCola = ''; toast('Enviando…'); enviarCola(true); setTimeout(actualizarBadges, 300); },
@@ -9790,7 +9828,7 @@ var App = (function () {
     guardarLimiteViaje: guardarLimiteViaje, formCompraViaje: formCompraViaje, marcarViaje: marcarViaje, formAgregarViaje: formAgregarViaje,
     formCasa: formCasa, casaCrear: casaCrear, casaNuevo: casaNuevo, casaApagar: casaApagar, casaPermiso: casaPermiso, casaCopiar: casaCopiar,
     calcPara: calcPara, verCorte: verCorte, formCorteMov: formCorteMov, flotElegir: flotElegir, formFlotante: formFlotante, flotPaso: flotPaso, flotPreg: flotPreg, guardarFlotante: guardarFlotante, formCortes: formCortes, formCorte: formCorte, corteCuenta: corteCuenta, corteNota: corteNota, guardarCorte: guardarCorte, quitarCorte: quitarCorte,
-    verTC: verTC, formAbonoTC: formAbonoTC, abonoCompra: abonoCompra, abonoVista: abonoVista, abonoTipo: abonoTipo, repartoMov: repartoMov, repOn: repOn, repSuma: repSuma,
+    verTC: verTC, formAbonoTC: formAbonoTC, abonoCompra: abonoCompra, abonoVista: abonoVista, abonoTipo: abonoTipo, repartoMov: repartoMov, repOn: repOn, repSuma: repSumaTC,
     guardarAbonoTC: guardarAbonoTC, borrarAbonoTC: borrarAbonoTC,
     tcFiltro: function (f) { tcFiltro = f; tcVerTodo = false; pintar(); }, tcVerTodo: function () { tcVerTodo = true; pintar(); }
   };
